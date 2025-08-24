@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "326658357332",
+    "project_id": "socially-f5c72",
+    "storage_bucket": "socially-f5c72.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:326658357332:android:f32a857746f8bfce6a55c1",
+        "android_client_info": {
+          "package_name": "com.socially.proxymity"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAgnoWNGTWlbO-ig2SxjSYw9mYEAeYKkhU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:326658357332:android:f2ab8066a16fd6756a55c1",
+        "android_client_info": {
+          "package_name": "com.socially.proxymity.debug"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAgnoWNGTWlbO-ig2SxjSYw9mYEAeYKkhU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

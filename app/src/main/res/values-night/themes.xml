@@ -1,0 +1,4 @@
+<resources>
+    <!-- Night variant inherits the same parent; override if you want different colors for night-only views -->
+    <style name="Theme.Proximity.M3" parent="Theme.Material3.DayNight.NoActionBar"/>
+</resources>
