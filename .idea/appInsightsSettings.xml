@@ -8,8 +8,8 @@
             <InsightsFilterSettings>
               <option name="connection">
                 <ConnectionSetting>
-                  <option name="appId" value="com.socially.proxymity" />
-                  <option name="mobileSdkAppId" value="1:326658357332:android:f32a857746f8bfce6a55c1" />
+                  <option name="appId" value="net.socially" />
+                  <option name="mobileSdkAppId" value="1:326658357332:android:8c1dcb45166ff2b36a55c1" />
                   <option name="projectId" value="socially-f5c72" />
                   <option name="projectNumber" value="326658357332" />
                 </ConnectionSetting>

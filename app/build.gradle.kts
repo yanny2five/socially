@@ -7,12 +7,12 @@ plugins {
 
 
 android {
-    namespace = "com.socially.proxymity"
+    namespace = "net.socially"
     compileSdk = 36
 
 
     defaultConfig {
-        applicationId = "com.socially.proxymity"
+        applicationId = "net.socially"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -30,10 +30,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-        }
-        debug {
-            isMinifyEnabled = false
-            applicationIdSuffix = ".debug"
         }
     }
     compileOptions {
@@ -80,16 +76,21 @@ dependencies {
 //    implementation("com.google.firebase:firebase-auth")
 //    implementation("com.google.firebase:firebase-firestore")
 
-    implementation(platform("com.google.firebase:firebase-bom:33.15.0"))
-    implementation("com.google.firebase:firebase-analytics-ktx")
-    implementation("com.google.firebase:firebase-auth-ktx")
-    implementation("com.google.firebase:firebase-firestore-ktx")
+    // Import the Firebase BoM
+    implementation(platform("com.google.firebase:firebase-bom:34.2.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+
+    // TODO: Add the dependencies for Firebase products you want to use
+    // When using the BoM, don't specify versions in Firebase dependencies
+    implementation("com.google.firebase:firebase-analytics")
 
 // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-
+    implementation("com.google.android.gms:play-services-base:18.7.2")
 
 // Play Services (optional if you use Fused Location etc.)
     implementation(libs.play.services.location)
     implementation(libs.play.services.auth)
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
 }
