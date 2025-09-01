@@ -1,49 +1,29 @@
 package net.socially.data
 
+
 import android.content.Context
-import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import androidx.datastore.preferences.preferencesDataStore
 
-private val Context.userPrefsDataStore by preferencesDataStore("user_prefs")
+
+private val Context.userPrefs by preferencesDataStore(name = "user_prefs")
+
 
 object UserPrefs {
-    private val KEY_UID = stringPreferencesKey("uid")
-    private val KEY_EMAIL = stringPreferencesKey("email")
-    private val KEY_NAME = stringPreferencesKey("display_name")
+    private val KEY_LAST_EMAIL = stringPreferencesKey("last_email")
 
-    data class LoginInfo(
-        val uid: String? = null,
-        val email: String? = null,
-        val displayName: String? = null
-    )
 
-    fun loginInfo(context: Context): Flow<LoginInfo> =
-        context.userPrefsDataStore.data.map { p: Preferences ->
-            LoginInfo(
-                uid = p[KEY_UID],
-                email = p[KEY_EMAIL],
-                displayName = p[KEY_NAME]
-            )
-        }
+    fun lastEmailFlow(context: Context) = context.userPrefs.data.map { it[KEY_LAST_EMAIL] ?: "" }
 
-    suspend fun saveLogin(
-        context: Context,
-        uid: String,
-        email: String?,
-        displayName: String?
-    ) {
-        context.userPrefsDataStore.edit { p ->
-            p[KEY_UID] = uid
-            if (email != null) p[KEY_EMAIL] = email else p.remove(KEY_EMAIL)
-            if (displayName != null) p[KEY_NAME] = displayName else p.remove(KEY_NAME)
-        }
+
+    suspend fun setLastEmail(it: String, context: Context? = null) {
+// overload kept for simplicity when LocalContext is awkward; prefer setLastEmail(Context,...)
     }
 
-    suspend fun clear(context: Context) {
-        context.userPrefsDataStore.edit { it.clear() }
+
+    suspend fun setLastEmail(context: Context, it: String) {
+        context.userPrefs.edit { p -> p[KEY_LAST_EMAIL] = it }
     }
 }

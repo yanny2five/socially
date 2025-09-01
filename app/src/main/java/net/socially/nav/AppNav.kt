@@ -1,16 +1,13 @@
 package net.socially.nav
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.google.firebase.auth.FirebaseAuth
-import kotlinx.coroutines.launch
-import net.socially.data.UserPrefs
+import com.google.firebase.firestore.FirebaseFirestore
 import net.socially.ui.HomeScreen
 import net.socially.ui.PeersScreen
 import net.socially.ui.leaderboard.LeaderboardScreen
@@ -18,73 +15,75 @@ import net.socially.ui.login.LoginScreen
 import net.socially.ui.signup.SignupScreen
 
 @Composable
-fun AppNav(navController: NavHostController = rememberNavController()) {
-    val auth = remember { FirebaseAuth.getInstance() }
-    val start = if (auth.currentUser != null) NavRoute.Home.route else NavRoute.Login.route
-    val scope = rememberCoroutineScope()
-    val appCtx = LocalContext.current
+fun AppNav(
+    onStartProximity: (uid: String, groups: List<String>) -> Unit,
+    onStopProximity: () -> Unit,
+    onSignOut: () -> Unit,
+    navController: NavHostController = rememberNavController()
+) {
+    val auth = FirebaseAuth.getInstance()
+    val db = FirebaseFirestore.getInstance()
 
-    NavHost(navController = navController, startDestination = start) {
-        composable(NavRoute.Login.route) {
+    fun startProximityFor(uid: String) {
+        db.collection("groups")
+            .whereArrayContains("members", uid)
+            .get()
+            .addOnSuccessListener { snap ->
+                val groupIds = snap.documents.map { it.id }
+                if (groupIds.isNotEmpty()) onStartProximity(uid, groupIds)
+                // Navigate regardless; screens now show pickers & handle empty gracefully
+                navController.navigate(NavRoutes.Home) {
+                    popUpTo(NavRoutes.Login) { inclusive = true }
+                }
+            }
+            .addOnFailureListener {
+                // Navigate anyway; user can still use UI. You can show a toast if desired.
+                navController.navigate(NavRoutes.Home) {
+                    popUpTo(NavRoutes.Login) { inclusive = true }
+                }
+            }
+    }
+
+    LaunchedEffect(Unit) {
+        auth.currentUser?.uid?.let { uid ->
+            // ✅ Use membership from Firestore, not a fabricated per-user group
+            startProximityFor(uid)
+        }
+    }
+
+    NavHost(navController, startDestination = NavRoutes.Login) {
+        composable(NavRoutes.Login) {
             LoginScreen(
-                onLoginSuccess = {
-                    val user = auth.currentUser
-                    if (user != null) {
-                        scope.launch {
-                            UserPrefs.saveLogin(
-                                context = appCtx,
-                                uid = user.uid,
-                                email = user.email,
-                                displayName = user.displayName
-                            )
-                        }
-                    }
-                    navController.navigate(NavRoute.Home.route) {
-                        popUpTo(NavRoute.Login.route) { inclusive = true }
-                    }
+                onLoginSuccess = { uid, _ignored ->
+                    // Re-fetch to ensure we use authoritative membership
+                    startProximityFor(uid)
                 },
-                onNavigateToSignup = { navController.navigate(NavRoute.SignUp.route) }
+                onNavigateToSignup = { navController.navigate(NavRoutes.Signup) }
             )
         }
-        composable(NavRoute.SignUp.route) {
+        composable(NavRoutes.Signup) {
             SignupScreen(
-                onDone = {
-                    val user = auth.currentUser
-                    if (user != null) {
-                        scope.launch {
-                            UserPrefs.saveLogin(
-                                context = appCtx,
-                                uid = user.uid,
-                                email = user.email,
-                                displayName = user.displayName
-                            )
-                        }
-                    }
-                    navController.navigate(NavRoute.Home.route) {
-                        popUpTo(NavRoute.Login.route) { inclusive = true }
+                onSignedUp = { uid, groups ->
+                    // Signup already returns the groups chosen/created → use those
+                    onStartProximity(uid, groups)
+                    navController.navigate(NavRoutes.Home) {
+                        popUpTo(NavRoutes.Login) { inclusive = true }
                     }
                 },
-                onBackToLogin = { navController.popBackStack() }
+                onCancel = { navController.popBackStack() }
             )
         }
-        composable(NavRoute.Home.route) {
+        composable(NavRoutes.Home) {
             HomeScreen(
-                onOpenLeaderboard = { navController.navigate(NavRoute.Leaderboard.route) },
-                onOpenPeers = { navController.navigate(NavRoute.Peers.route) },
+                onOpenLeaderboard = { navController.navigate(NavRoutes.Leaderboard) },
+                onOpenPeers = { navController.navigate(NavRoutes.Peers) },
                 onSignOut = {
-                    auth.signOut()
-                    scope.launch { UserPrefs.clear(appCtx) }
-                    navController.navigate(NavRoute.Login.route) {
-                        popUpTo(0) { inclusive = true }
-                    }
+                    onSignOut(); onStopProximity()
+                    navController.navigate(NavRoutes.Login) { popUpTo(0) { inclusive = true } }
                 }
             )
         }
-        composable(NavRoute.Peers.route) {
-            PeersScreen(onBack = { navController.popBackStack() })
-        }
-        composable(NavRoute.Leaderboard.route) {
-            LeaderboardScreen(onBack = { navController.popBackStack() })
-        }
+        composable(NavRoutes.Peers) { PeersScreen() }
+        composable(NavRoutes.Leaderboard) { LeaderboardScreen() }
     }
 }

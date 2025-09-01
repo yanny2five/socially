@@ -1,15 +1,15 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.gms.google-services")
-    alias(libs.plugins.kotlin.compose)
 }
-
 
 android {
     namespace = "net.socially"
     compileSdk = 36
-
 
     defaultConfig {
         applicationId = "net.socially"
@@ -17,11 +17,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
-
-
-        vectorDrawables.useSupportLibrary = true
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-
 
     buildTypes {
         release {
@@ -31,66 +28,76 @@ android {
                 "proguard-rules.pro"
             )
         }
+        debug { isMinifyEnabled = false }
     }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        // ✅ Stay on Java 17
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "21" }
-    kotlin { jvmToolchain(21) }
 
-
-    buildFeatures { compose = true }
-    composeOptions { kotlinCompilerExtensionVersion = "2.0.0" }
-
-
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
 }
 
+// ✅ New compilerOptions DSL (replaces deprecated kotlinOptions/freeCompilerArgs)
+kotlin {
+    jvmToolchain(17)
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        freeCompilerArgs.addAll(
+            "-Xjvm-default=all",
+            "-Xcontext-receivers"
+        )
+    }
+}
 
 dependencies {
-// Compose BOM (August 2025)
-    implementation(platform("androidx.compose:compose-bom:2025.08.00"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    debugImplementation("androidx.compose.ui:ui-tooling")
-    implementation("androidx.core:core-ktx:1.13.1")
-
-// Navigation Compose
-    implementation("androidx.navigation:navigation-compose:2.9.3")
-
-    implementation("com.google.android.material:material:1.12.0")
-
-// Lifecycle/ViewModel
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.5")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.5")
-
-
-// Activity Compose
+    // ---- Compose BOM (stable known-good) ----
+    implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.activity:activity-compose:1.9.2")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    debugImplementation("androidx.compose.ui:ui-tooling")
 
+    // Core / AppCompat / Material
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.material)
 
-// Firebase BoM (v34+ removes KTX artifacts; use main modules)
-//    implementation(platform("com.google.firebase:firebase-bom:34.1.0"))
-//    implementation("com.google.firebase:firebase-auth")
-//    implementation("com.google.firebase:firebase-firestore")
+    // Navigation
+    implementation("androidx.navigation:navigation-compose:2.8.0")
 
-    // Import the Firebase BoM
-    implementation(platform("com.google.firebase:firebase-bom:34.2.0"))
-    implementation("com.google.firebase:firebase-auth")
-    implementation("com.google.firebase:firebase-firestore")
+    // Lifecycle
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.5")
 
-    // TODO: Add the dependencies for Firebase products you want to use
-    // When using the BoM, don't specify versions in Firebase dependencies
-    implementation("com.google.firebase:firebase-analytics")
+    // ---- Firebase BoM (required if you omit versions) ----
+    implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
+    implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.firebase:firebase-firestore-ktx")
+    implementation("com.google.firebase:firebase-analytics-ktx")
 
-// Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Google Play services
     implementation("com.google.android.gms:play-services-base:18.7.2")
-
-// Play Services (optional if you use Fused Location etc.)
     implementation(libs.play.services.location)
     implementation(libs.play.services.auth)
+
+    // Coroutines / DataStore
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // Test
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
 }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import net.socially.data.UserPrefs
 
 data class AuthUiState(
     val email: String = "",
@@ -53,6 +54,8 @@ class AuthViewModel(
                 val username = snap.getString("username") ?: email
                 _ui.value = _ui.value.copy(isLoading = false)
                 onSuccess(username)
+                UserPrefs.set(context = appContext, uid = uid, email = email, displayName = username)
+
             } catch (e: Exception) {
                 _ui.value = _ui.value.copy(isLoading = false, error = e.message ?: "Login failed.")
             }

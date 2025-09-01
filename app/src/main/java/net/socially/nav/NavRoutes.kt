@@ -1,9 +1,10 @@
 package net.socially.nav
 
-sealed class NavRoute(val route: String) {
-    data object Login : NavRoute("login")
-    data object SignUp : NavRoute("signup")
-    data object Leaderboard : NavRoute("leaderboard")
-    data object Home : NavRoute("home")
-    data object Peers : NavRoute("peers")
+
+object NavRoutes {
+    const val Login = "login"
+    const val Signup = "signup"
+    const val Home = "home"
+    const val Peers = "peers"
+    const val Leaderboard = "leaderboard"
 }

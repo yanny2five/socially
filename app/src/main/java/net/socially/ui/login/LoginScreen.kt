@@ -1,72 +1,84 @@
 package net.socially.ui.login
 
+import android.util.Log
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import net.socially.auth.AuthViewModel
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.launch
+import net.socially.data.UserPrefs
 
 @Composable
 fun LoginScreen(
-    onLoginSuccess: (username: String) -> Unit,
-    onNavigateToSignup: () -> Unit
+    onLoginSuccess: (uid: String, groups: List<String>) -> Unit,
+    onNavigateToSignup: () -> Unit,
 ) {
-    val vm: AuthViewModel = viewModel()
-    val ui = vm.ui.collectAsState().value
+    val TAG = "LoginScreen"
+    val scope = rememberCoroutineScope()
+    val db = remember { FirebaseFirestore.getInstance() }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
 
-    Column(
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxSize().padding(24.dp)
-    ) {
-        Text("Login", style = MaterialTheme.typography.headlineMedium)
+    Column(Modifier.padding(24.dp)) {
+        OutlinedTextField(email, { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            password, { password = it }, label = { Text("Password") },
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.height(16.dp))
 
-        OutlinedTextField(
-            value = ui.email,
-            onValueChange = vm::updateEmail,
-            label = { Text("Email") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (loading) CircularProgressIndicator() else Button(onClick = {
+            loading = true; error = null
+            val auth = FirebaseAuth.getInstance()
+            auth.signInWithEmailAndPassword(email.trim(), password)
+                .addOnCompleteListener { task ->
+                    if (!task.isSuccessful) {
+                        loading = false
+                        error = task.exception?.localizedMessage ?: "Login failed"
+                        return@addOnCompleteListener
+                    }
+
+                    val user = auth.currentUser!!
+                    val uid = user.uid
+                    scope.launch { UserPrefs.setLastEmail(it = email.trim()) }
+
+                    // ✅ Upsert /users/{uid} (keeps name/email fresh; safe if already exists)
+                    val displayName = user.displayName ?: email.substringBefore('@')
+                    val profile = mapOf(
+                        "displayName" to displayName,
+                        "email" to (user.email ?: email.trim()),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    db.collection("users").document(uid)
+                        .set(profile, SetOptions.merge())
+                        .addOnFailureListener { e -> Log.w(TAG, "users upsert failed (continuing)", e) }
+                        .addOnCompleteListener {
+                            // Then load groups for this user
+                            db.collection("groups").whereArrayContains("members", uid).get()
+                                .addOnSuccessListener { snap ->
+                                    loading = false
+                                    val groups = snap.documents.map { it.id }
+                                    onLoginSuccess(uid, groups)
+                                }
+                                .addOnFailureListener { e ->
+                                    loading = false
+                                    error = e.localizedMessage ?: "Failed to load groups"
+                                }
+                        }
+                }
+        }) { Text("Sign in") }
+
         Spacer(Modifier.height(8.dp))
-
-        OutlinedTextField(
-            value = ui.password,
-            onValueChange = vm::updatePassword,
-            label = { Text("Password") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        if (ui.error != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(ui.error ?: "", color = MaterialTheme.colorScheme.error)
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        Button(
-            onClick = { vm.login(onSuccess = onLoginSuccess) },
-            enabled = !ui.isLoading,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (ui.isLoading) {
-                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text("Sign in")
-        }
-
-        TextButton(
-            onClick = { vm.sendPasswordReset { /* show a snackbar/toast outside */ } },
-        ) { Text("Forgot password?") }
-
         TextButton(onClick = onNavigateToSignup) { Text("Create an account") }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }

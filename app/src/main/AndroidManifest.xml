@@ -4,61 +4,37 @@
         <package android:name="com.google.android.gms" />
     </queries>
 
-    <!-- INTERNET is required for Firebase/Firestore; no runtime prompt -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Optional but useful for diagnosing connectivity -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-
-    <!-- Android 13+ notifications for your foreground service -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Android 12+ Nearby Devices -->
+    <!-- Android 12+ BT -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Pre-Android 12 Bluetooth (kept for backwards compat) -->
-    <uses-permission
-        android:name="android.permission.BLUETOOTH"
-        android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.BLUETOOTH_ADMIN"
-        android:maxSdkVersion="30" />
-
-    <!-- Location only for Android 10–11 (BLE scan requires it there) -->
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="30" />
+    <!-- Pre-12 legacy (cap at 30) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-
-
-    <!-- If you truly need background scanning on Android 10–11, add: -->
-    <!-- <uses-permission
-        android:name="android.permission.ACCESS_BACKGROUND_LOCATION"
-        android:maxSdkVersion="30" /> -->
-
-
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:name=".App"
         android:allowBackup="true"
         android:label="@string/app_name"
-        android:supportsRtl="true"
-        android:theme="@style/Theme.Proximity.M3">
-
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
         <service
             android:name=".service.ProximityService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-
+            android:foregroundServiceType="connectedDevice|dataSync" />
 
         <activity
             android:name=".MainActivity"

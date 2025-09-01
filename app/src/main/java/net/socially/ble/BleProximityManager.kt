@@ -31,6 +31,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.min
+import net.socially.data.PeerDiscovery   // ✅ used below
 
 /**
  * BLE advertise + scan manager for proximity discovery using AdvertisingSet.
@@ -98,7 +99,6 @@ class BleProximityManager(
     private var advSetCallback: AdvertisingSetCallback? = null
     @Volatile private var advertisingSet: AdvertisingSet? = null
 
-    // Add this:
     private var scanCallback: ScanCallback? = null
     private var rotateJob: Job? = null
     private var scanning = false
@@ -363,7 +363,10 @@ class BleProximityManager(
         val uKey = uHash.toHex()
         val composite = "$gKey:$uKey"
 
-        // Update peers list with smoothed RSSI
+        // ✅ make the peer visible to the UI immediately (PeersScreen observes PeerDiscovery)
+        PeerDiscovery.markSeen(composite)
+
+        // Update peers list with smoothed RSSI (manager’s own internal view; keep if useful)
         val prevPeer = _peers.value[composite]
         val ema = smoothRssi(prevPeer?.rssiEma ?: rssi, rssi, cfg.rssiAlpha)
         _peers.value = _peers.value.toMutableMap().apply {

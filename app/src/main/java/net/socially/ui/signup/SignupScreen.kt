@@ -4,136 +4,226 @@ import android.util.Log
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import net.socially.auth.GroupOption
-import net.socially.auth.SignupViewModel
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+
+data class GroupOption(val id: String, val name: String)
 
 @Composable
 fun SignupScreen(
-    onDone: () -> Unit,
-    onBackToLogin: () -> Unit = {}
+    onSignedUp: (uid: String, groups: List<String>) -> Unit,
+    onCancel: () -> Unit,
 ) {
-    val vm: SignupViewModel = viewModel()
-    val ui by vm.ui.collectAsState()
     val TAG = "SignupScreen"
 
-    // When an error appears, log it loudly once
-    LaunchedEffect(ui.error) {
-        ui.error?.let { Log.e(TAG, "Failed to load groups: $it") }
+    // form state
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var displayNameText by remember { mutableStateOf("") }
+
+    // groups state
+    var groupsLoading by remember { mutableStateOf(true) }
+    var groups by remember { mutableStateOf<List<GroupOption>>(emptyList()) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    fun loadGroups() {
+        groupsLoading = true
+        error = null
+        FirebaseFirestore.getInstance()
+            .collection("groups")
+            .limit(200)
+            .get()
+            .addOnSuccessListener { snap ->
+                groups = snap.documents.map { d ->
+                    GroupOption(
+                        id = d.id,
+                        name = (d.getString("name") ?: d.id)
+                    )
+                }.sortedBy { it.name.lowercase() }
+                groupsLoading = false
+                Log.d(TAG, "Loaded ${groups.size} groups")
+            }
+            .addOnFailureListener { e ->
+                groupsLoading = false
+                error = e.localizedMessage ?: "Failed to load groups"
+                Log.w(TAG, "Groups load failed", e)
+            }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    LaunchedEffect(Unit) { loadGroups() }
+
+    Column(Modifier.padding(24.dp)) {
         Text("Create account", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
-            value = ui.email,
-            onValueChange = vm::updateEmail,
+            value = displayNameText,
+            onValueChange = { displayNameText = it },
+            label = { Text("Display name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
             label = { Text("Email") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
-            value = ui.password,
-            onValueChange = vm::updatePassword,
+            value = password,
+            onValueChange = { password = it },
             label = { Text("Password") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Show any generic auth error too
-        if (ui.error != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(ui.error ?: "", color = MaterialTheme.colorScheme.error)
-        }
-
         Spacer(Modifier.height(16.dp))
         Text("Pick groups", style = MaterialTheme.typography.titleMedium)
 
         when {
-            ui.groupsLoading -> {
+            groupsLoading -> {
                 Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            ui.groups.isNotEmpty() -> {
-                Spacer(Modifier.height(4.dp))
-                GroupList(
-                    groups = ui.groups,
-                    selected = ui.selectedGroupIds,
-                    onToggle = vm::toggleGroup,
-                    modifier = Modifier.weight(1f, fill = true)
+            groups.isEmpty() -> {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    error ?: "No groups found. Add some groups in Firestore.",
+                    color = MaterialTheme.colorScheme.error
                 )
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { loadGroups() }) { Text("Retry") }
             }
             else -> {
-                // Empty state — either truly no groups or a load failure
                 Spacer(Modifier.height(8.dp))
-                val msg = ui.error ?: "No groups found. Add some groups in Firestore."
-                Text(msg, color = MaterialTheme.colorScheme.error)
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        // requires: fun reloadGroups() in your SignupViewModel (calls loadGroups())
-                        vm.reloadGroups()
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f, fill = true)
+                        .fillMaxWidth()
+                ) {
+                    items(groups, key = { it.id }) { g ->
+                        val checked = g.id in selected
+                        ListItem(
+                            headlineContent = { Text(g.name) },
+                            supportingContent = { Text(g.id) },
+                            trailingContent = {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selected = if (checked) selected - g.id else selected + g.id
+                                    }
+                                )
+                            }
+                        )
+                        Divider()
                     }
-                ) { Text("Retry loading groups") }
-                Spacer(Modifier.weight(1f))
+                }
             }
+        }
+
+        if (error != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(error ?: "", color = MaterialTheme.colorScheme.error)
         }
 
         Spacer(Modifier.height(12.dp))
-        Button(
-            onClick = { vm.signUpAndJoinGroups(onSuccess = onDone) },
-            enabled = !ui.isLoading,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (ui.isLoading) {
-                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text("Create account & continue")
-        }
-        TextButton(onClick = onBackToLogin, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-            Text("Back to login")
-        }
-    }
-}
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    if (selected.isEmpty()) {
+                        error = "Please pick at least one group."
+                        return@Button
+                    }
+                    loading = true; error = null
 
-@Composable
-private fun GroupList(
-    groups: List<GroupOption>,
-    selected: Set<String>,
-    onToggle: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    LazyColumn(modifier) {
-        items(groups) { g ->
-            val checked = g.id in selected
-            ListItem(
-                headlineContent = { Text(g.name) },
-                supportingContent = { Text(g.id) },
-                trailingContent = { Checkbox(checked = checked, onCheckedChange = { onToggle(g.id) }) }
-            )
-            HorizontalDivider()
+                    val auth = FirebaseAuth.getInstance()
+                    auth.createUserWithEmailAndPassword(email.trim(), password)
+                        .addOnCompleteListener { task ->
+                            if (!task.isSuccessful) {
+                                loading = false
+                                error = task.exception?.localizedMessage ?: "Signup failed"
+                                return@addOnCompleteListener
+                            }
+                            val user = auth.currentUser!!
+                            val displayNameFinal =
+                                if (displayNameText.isNotBlank()) displayNameText
+                                else user.displayName ?: email.substringBefore('@')
+
+                            // 1) Update Firebase Auth profile displayName
+                            val updates = UserProfileChangeRequest.Builder()
+                                .setDisplayName(displayNameFinal)
+                                .build()
+
+                            user.updateProfile(updates).addOnCompleteListener {
+                                val uid = user.uid
+                                val db = FirebaseFirestore.getInstance()
+
+                                // 2) Write /users/{uid}   ✅ (not /profiles)
+                                val profile = mapOf(
+                                    "displayName" to displayNameFinal,
+                                    "email" to user.email,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                                val usersWrite = db.collection("users")
+                                    .document(uid)
+                                    .set(profile, SetOptions.merge())
+
+                                // 3) Add the user to each selected group (arrayUnion)
+                                val groupWrites = selected.map { gid ->
+                                    db.collection("groups").document(gid)
+                                        .update("members", FieldValue.arrayUnion(uid))
+                                }
+
+                                // 4) Wait for all writes
+                                Tasks.whenAllComplete(listOf(usersWrite) + groupWrites)
+                                    .addOnCompleteListener { all ->
+                                        loading = false
+                                        val failures = all.result?.filter { !it.isSuccessful }.orEmpty()
+                                        if (failures.isNotEmpty()) {
+                                            val firstErr = failures.first().exception
+                                            error = firstErr?.localizedMessage
+                                                ?: "Joined some groups, but failed others."
+                                            Log.w(TAG, "Post-signup writes had failures: ${failures.size}", firstErr)
+                                        } else {
+                                            onSignedUp(uid, selected.toList())
+                                        }
+                                    }
+                            }
+                        }
+                },
+                enabled = !loading && selected.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("Create account & join groups")
+            }
+
+            TextButton(
+                onClick = onCancel,
+                enabled = !loading,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            ) {
+                Text("Cancel")
+            }
         }
     }
 }

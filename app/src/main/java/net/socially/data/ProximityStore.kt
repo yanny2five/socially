@@ -1,239 +1,146 @@
+// app/src/main/java/net/socially/data/ProximityStore.kt
 package net.socially.data
 
-import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
-import net.socially.ble.BleProximityManager
-import net.socially.ble.BleProximityManager.SessionEvent
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.max
 import com.google.firebase.firestore.SetOptions
-import kotlinx.coroutines.tasks.await
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
-/**
- * Process-wide in-memory store that:
- *  - mirrors live peers from BleProximityManager
- *  - aggregates time spent per peer (since process start)
- *  - resolves userHash->uid and groupHash->groupId so UI can show IDs (not hashes)
- *
- * Firestore reverse index (create these collections and populate server-side once per user/group):
- *   hashIndex/users32/{hash8hex} -> { uid: "abc..." }
- *   hashIndex/groups64/{hash16hex} -> { groupId: "groupA" }
- */
-object ProximityStore {
+class ProximityStore(
+    private val db: FirebaseFirestore = FirebaseFirestore.getInstance()
+) {
 
-    data class PeerKey(val groupHashHex: String, val userHashHex: String)
+    private val handler = Handler(Looper.getMainLooper())
 
-    data class PeerLive(
-        val key: PeerKey,
-        val uid: String?,        // resolved
-        val groupId: String?,    // resolved
-        val rssiEma: Int,
-        val lastSeenAt: Long
-    )
-
-    data class PeerTotal(
-        val key: PeerKey,
-        val uid: String?,        // resolved
-        val groupId: String?,    // resolved
-        val totalMillis: Long,   // includes active session time (now - started) if active
-        val active: Boolean
-    )
-
-    private val TAG = "ProximityStore"
-
-    private lateinit var appScope: CoroutineScope
-    private lateinit var db: FirebaseFirestore
-    private lateinit var auth: FirebaseAuth
-
-    // live peers from BLE (keyed by "<groupHash>:<userHash>")
-    private val _peersLive = MutableStateFlow<Map<PeerKey, Pair<Int, Long>>>(emptyMap())
-    val peersLive: StateFlow<List<PeerLive>> =
-        _peersLive
-            .map { map ->
-                map.map { (k, v) ->
-                    PeerLive(
-                        key = k,
-                        uid = userIdCache[k.userHashHex],
-                        groupId = groupIdCache[k.groupHashHex],
-                        rssiEma = v.first,
-                        lastSeenAt = v.second
-                    )
-                }.sortedByDescending { it.lastSeenAt }
+    /**
+     * Publish short-lived mappings used by the app’s proximity features.
+     *
+     * - /hashIndex/byHash/items/{hash} -> { uid, bucket, updatedAt }
+     * - /hashIndex/byUid/items/{uid}   -> { hash, bucket, updatedAt }
+     *
+     * Uses a 5-minute time bucket and 8-byte (16-hex) ephemeral hash.
+     */
+    fun ensureHashMappings(uid: String, groups: List<String>, attempt: Int = 0) {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null) {
+            if (attempt < 5) {
+                Log.w(TAG, "Auth not ready; retry ensureHashMappings in 750ms (attempt $attempt)")
+                handler.postDelayed({ ensureHashMappings(uid, groups, attempt + 1) }, 750)
+            } else {
+                Log.w(TAG, "Auth still null; skipping ensureHashMappings")
             }
-            .stateIn(CoroutineScope(Dispatchers.Default), SharingStarted.Eagerly, emptyList())
-
-    // session accounting
-    private val activeStarts = ConcurrentHashMap<PeerKey, Long>()          // startedAt for active sessions
-    private val totals = ConcurrentHashMap<PeerKey, Long>()                // accumulated ended durations
-
-    private val _totalsFlow = MutableStateFlow<Map<PeerKey, Pair<Long, Boolean>>>(emptyMap())
-    val peerTotals: StateFlow<List<PeerTotal>> =
-        _totalsFlow
-            .map { map ->
-                val now = System.currentTimeMillis()
-                map.map { (k, v) ->
-                    val base = v.first
-                    val active = v.second
-                    val withActive = if (active) {
-                        val start = activeStarts[k] ?: 0L
-                        base + max(0, now - start)
-                    } else base
-                    PeerTotal(
-                        key = k,
-                        uid = userIdCache[k.userHashHex],
-                        groupId = groupIdCache[k.groupHashHex],
-                        totalMillis = withActive,
-                        active = active
-                    )
-                }.sortedByDescending { it.totalMillis }
+            return
+        }
+        if (user.uid != uid) {
+            // Wait until the signed-in user matches the uid we were asked to map
+            if (attempt < 5) {
+                Log.w(TAG, "Auth uid mismatch (${user.uid} != $uid); retry in 750ms (attempt $attempt)")
+                handler.postDelayed({ ensureHashMappings(uid, groups, attempt + 1) }, 750)
+            } else {
+                Log.w(TAG, "Auth uid mismatch after retries; skipping ensureHashMappings")
             }
-            .stateIn(CoroutineScope(Dispatchers.Default), SharingStarted.Eagerly, emptyList())
-
-    // --- reverse index caches (hash -> id) ---
-    private val userIdCache = ConcurrentHashMap<String, String>()
-    private val groupIdCache = ConcurrentHashMap<String, String>()
-
-    fun init(context: Context, scope: CoroutineScope, firebaseAuth: FirebaseAuth, firestore: FirebaseFirestore) {
-        if (this::appScope.isInitialized) return
-        appScope = scope
-        auth = firebaseAuth
-        db = firestore
-    }
-
-    fun attachBle(ble: BleProximityManager) {
-        // Mirror live peers
-        appScope.launch {
-            ble.peers.collect { source: Map<String, net.socially.ble.BleProximityManager.Peer> ->
-                val out: MutableMap<PeerKey, Pair<Int, Long>> = mutableMapOf()
-                source.forEach { (composite, peer) ->
-                    // composite is "<groupHashHex>:<userHashHex>"
-                    val parts = composite.split(':')
-                    if (parts.size == 2) {
-                        val key = PeerKey(groupHashHex = parts[0], userHashHex = parts[1])
-                        out[key] = peer.rssiEma to peer.lastSeenAt
-                        // Kick off reverse resolution for UI (UID/groupId)
-                        maybeResolveUser(key.userHashHex)
-                        maybeResolveGroup(key.groupHashHex)
-                    }
-                }
-                _peersLive.value = out
-            }
+            return
         }
 
-        // Accumulate session events
-        appScope.launch {
-            ble.sessionEvents.collect { ev ->
-                when (ev) {
-                    is net.socially.ble.BleProximityManager.SessionEvent.Started -> {
-                        val key = PeerKey(ev.groupKey, ev.userKey)
-                        activeStarts[key] = ev.startedAt
-                        val cur = totals[key] ?: 0L
-                        _totalsFlow.value = _totalsFlow.value.toMutableMap().apply {
-                            put(key, cur to true)
-                        }
-                        maybeResolveUser(ev.userKey)
-                        maybeResolveGroup(ev.groupKey)
-                    }
-                    is net.socially.ble.BleProximityManager.SessionEvent.Ended -> {
-                        val key = PeerKey(ev.groupKey, ev.userKey)
-                        activeStarts.remove(key)
-                        val prior = totals[key] ?: 0L
-                        totals[key] = prior + ev.durationMillis
-                        _totalsFlow.value = _totalsFlow.value.toMutableMap().apply {
-                            put(key, totals[key]!! to false)
-                        }
-                    }
-                }
-            }
-        }
+        val bucket = currentBucket()
+        val hash = computeEphemeralHash(uid, bucket)
+        val now = Timestamp.now()
+
+        db.collection("hashIndex").document("byHash").collection("items").document(hash)
+            .set(mapOf("uid" to user.uid, "bucket" to bucket, "updatedAt" to now), SetOptions.merge())
+            .addOnFailureListener { e -> Log.w(TAG, "ensureHashMappings/byHash failed", e) }
+
+        db.collection("hashIndex").document("byUid").collection("items").document(user.uid)
+            .set(mapOf("hash" to hash, "bucket" to bucket, "updatedAt" to now), SetOptions.merge())
+            .addOnFailureListener { e -> Log.w(TAG, "ensureHashMappings/byUid failed", e) }
     }
 
-    // --- leaderboard helpers ---
-
-    /** Totals filtered to a specific groupId (resolved). */
-    fun totalsForGroup(groupId: String): Flow<List<PeerTotal>> =
-        peerTotals.map { list -> list.filter { it.groupId == groupId } }
-
-    /** Live peers filtered to a specific groupId (resolved). */
-    fun peersForGroup(groupId: String): Flow<List<PeerLive>> =
-        peersLive.map { list -> list.filter { it.groupId == groupId } }
-
-    // --- resolution ---
-
-    private fun maybeResolveUser(userHashHex: String) {
-        if (userIdCache.containsKey(userHashHex)) return
-        appScope.launch {
-            try {
-                val snap = db.collection("hashIndex").document("users32")
-                    .collection("byHash").document(userHashHex).get().await()
-                val uid = snap.getString("uid")
-                if (!uid.isNullOrBlank()) {
-                    userIdCache[userHashHex] = uid
-                    // Push refresh
-                    _peersLive.value = _peersLive.value.toMap()
-                    _totalsFlow.value = _totalsFlow.value.toMap()
-                }
-            } catch (t: Throwable) {
-                Log.w(TAG, "resolve user hash=$userHashHex failed", t)
+    /**
+     * Write a stable mapping from the 32-bit BLE userKey (first 4 bytes of SHA-256(uid))
+     * to the full Firebase uid so the UI can resolve names.
+     *
+     * Paths (choose one in your rules; we write both for compatibility):
+     * - Flat:    /userKeyIndex/{userKeyHex} -> { uid, updatedAt }
+     * - Nested:  /userKeyIndex/items/keys/{userKeyHex} -> { uid, updatedAt }
+     */
+    fun ensureUserKeyMapping(uid: String, attempt: Int = 0) {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null) {
+            if (attempt < 5) {
+                Log.w(TAG, "Auth not ready; retry ensureUserKeyMapping in 750ms (attempt $attempt)")
+                handler.postDelayed({ ensureUserKeyMapping(uid, attempt + 1) }, 750)
+            } else {
+                Log.w(TAG, "Auth still null; skipping ensureUserKeyMapping")
             }
+            return
         }
+        if (user.uid != uid) {
+            if (attempt < 5) {
+                Log.w(TAG, "Auth uid mismatch (${user.uid} != $uid); retry ensureUserKeyMapping (attempt $attempt)")
+                handler.postDelayed({ ensureUserKeyMapping(uid, attempt + 1) }, 750)
+            } else {
+                Log.w(TAG, "Auth uid mismatch after retries; skipping ensureUserKeyMapping")
+            }
+            return
+        }
+
+        val now = Timestamp.now()
+        val key = userKey32Hex(uid)
+
+        // Flat doc variant
+        db.collection("userKeyIndex")
+            .document(key)
+            .set(mapOf("uid" to uid, "updatedAt" to now), SetOptions.merge())
+            .addOnFailureListener { e -> Log.w(TAG, "ensureUserKeyMapping(flat) failed", e) }
+
+        // Nested subcollection variant
+        db.collection("userKeyIndex").document("items").collection("keys")
+            .document(key)
+            .set(mapOf("uid" to uid, "updatedAt" to now), SetOptions.merge())
+            .addOnFailureListener { e -> Log.w(TAG, "ensureUserKeyMapping(nested) failed", e) }
     }
 
-    private fun maybeResolveGroup(groupHashHex: String) {
-        if (groupIdCache.containsKey(groupHashHex)) return
-        appScope.launch {
-            try {
-                val snap = db.collection("hashIndex").document("groups64")
-                    .collection("byHash").document(groupHashHex).get().await()
-                val gid = snap.getString("groupId")
-                if (!gid.isNullOrBlank()) {
-                    groupIdCache[groupHashHex] = gid
-                    _peersLive.value = _peersLive.value.toMap()
-                    _totalsFlow.value = _totalsFlow.value.toMap()
-                }
-            } catch (t: Throwable) {
-                Log.w(TAG, "resolve group hash=$groupHashHex failed", t)
-            }
-        }
+    /**
+     * Record a single proximity event (peer's ephemeral hash seen now).
+     * Stored under a time-bucket doc to keep collections bounded.
+     */
+    fun recordProximityHash(peerHash: String) {
+        val user = FirebaseAuth.getInstance().currentUser ?: return // skip until signed in
+        val bucket = currentBucket()
+        db.collection("proximityEvents").document(bucket.toString()).collection("events")
+            .add(mapOf("hash" to peerHash, "ts" to Timestamp.now(), "uid" to user.uid))
+            .addOnFailureListener { e -> Log.w(TAG, "recordProximityHash failed", e) }
     }
 
-    /** Create/refresh reverse-index docs so UI can resolve hashes to real IDs. */
-    fun ensureHashMappings(uid: String, groups: List<String>) {
-        if (!this::appScope.isInitialized) return
-        appScope.launch {
-            try {
-                // --- user (32-bit) ---
-                val uHex = net.socially.ble.BleProximityManager.shortHash32(uid).toHex()
-                db.collection("hashIndex").document("users32")
-                    .collection("byHash").document(uHex)
-                    .set(mapOf("uid" to uid), SetOptions.merge()).await()
-                userIdCache[uHex] = uid
+    companion object {
+        private const val TAG = "ProximityStore"
 
-                // --- groups (64-bit) ---
-                for (gid in groups.distinct()) {
-                    val gHex = net.socially.ble.BleProximityManager.shortHash64(gid).toHex()
-                    db.collection("hashIndex").document("groups64")
-                        .collection("byHash").document(gHex)
-                        .set(mapOf("groupId" to gid), SetOptions.merge()).await()
-                    groupIdCache[gHex] = gid
-                }
+        /** Current bucket index for a rolling window (default 5 minutes). */
+        fun currentBucket(windowMinutes: Long = 5): Long {
+            val nowSec = System.currentTimeMillis() / 1000
+            val window = TimeUnit.MINUTES.toSeconds(windowMinutes)
+            return nowSec / window
+        }
 
-                // Nudge observers so UI shows real IDs immediately
-                _peersLive.value = _peersLive.value.toMap()
-                _totalsFlow.value = _totalsFlow.value.toMap()
-                Log.d(TAG, "ensureHashMappings: wrote user=$uHex and ${groups.size} group maps")
-            } catch (t: Throwable) {
-                Log.w(TAG, "ensureHashMappings failed", t)
-            }
+        /** 8-byte (16-hex) ephemeral hash for the (uid, bucket) pair. */
+        fun computeEphemeralHash(uid: String, bucket: Long): String {
+            val bytes = MessageDigest.getInstance("SHA-256")
+                .digest("$uid:$bucket".toByteArray())
+                .copyOf(8)
+            return bytes.joinToString("") { b -> "%02x".format(b) }
+        }
+
+        /** 4-byte (8-hex) userKey used in BLE payloads. */
+        fun userKey32Hex(uid: String): String {
+            val bytes = MessageDigest.getInstance("SHA-256")
+                .digest(uid.toByteArray())
+                .copyOf(4)
+            return bytes.joinToString("") { b -> "%02x".format(b) }
         }
     }
-
-    private fun ByteArray.toHex(): String = joinToString("") { b -> "%02x".format(b) }
 }

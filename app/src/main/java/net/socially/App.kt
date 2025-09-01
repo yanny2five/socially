@@ -3,24 +3,27 @@ package net.socially
 
 import android.app.Application
 import android.util.Log
-import com.google.firebase.FirebaseApp
-import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.firebase.FirebaseApp
+
 
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        FirebaseApp.initializeApp(this)
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+            val opts = FirebaseApp.getInstance().options
+            Log.d("FirebaseCheck", "projectId=${opts.projectId}, appId=${opts.applicationId}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Firebase init check failed", t)
+        }
 
-        val opts = FirebaseApp.getInstance().options
-        Log.d(
-            "FirebaseCheck",
-            "projectId=${opts.projectId}, appId=${opts.applicationId}, apiKey=${opts.apiKey}"
-        )
 
-        // Health check (Application scope: log only)
         val status = GoogleApiAvailability.getInstance()
-            .isGooglePlayServicesAvailable(this) // <-- use application Context
+            .isGooglePlayServicesAvailable(this)
         val human = when (status) {
             ConnectionResult.SUCCESS -> "SUCCESS"
             ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED -> "UPDATE_REQUIRED"
@@ -28,9 +31,8 @@ class App : Application() {
             ConnectionResult.SERVICE_DISABLED -> "DISABLED"
             else -> "code=$status"
         }
-        Log.i("GMS", "Play services status: $human")
-
-        // Kotlin
-        Log.d("PkgCheck", "packageName=${applicationContext.packageName}")
+        Log.i(TAG, "Play services status: $human")
+        Log.d(TAG, "packageName=${applicationContext.packageName}")
     }
+    companion object { private const val TAG = "App" }
 }
