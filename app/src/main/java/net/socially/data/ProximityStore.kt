@@ -1,4 +1,3 @@
-// app/src/main/java/net/socially/data/ProximityStore.kt
 package net.socially.data
 
 import android.os.Handler
@@ -37,9 +36,8 @@ class ProximityStore(
             return
         }
         if (user.uid != uid) {
-            // Wait until the signed-in user matches the uid we were asked to map
             if (attempt < 5) {
-                Log.w(TAG, "Auth uid mismatch (${user.uid} != $uid); retry in 750ms (attempt $attempt)")
+                Log.w(TAG, "Auth uid mismatch (${user.uid} != $uid); retry ensureHashMappings in 750ms (attempt $attempt)")
                 handler.postDelayed({ ensureHashMappings(uid, groups, attempt + 1) }, 750)
             } else {
                 Log.w(TAG, "Auth uid mismatch after retries; skipping ensureHashMappings")
@@ -51,12 +49,23 @@ class ProximityStore(
         val hash = computeEphemeralHash(uid, bucket)
         val now = Timestamp.now()
 
+        val byHashData = mapOf(
+            "uid" to user.uid,
+            "bucket" to bucket,
+            "updatedAt" to now
+        )
+        val byUidData = mapOf(
+            "hash" to hash,
+            "bucket" to bucket,
+            "updatedAt" to now
+        )
+
         db.collection("hashIndex").document("byHash").collection("items").document(hash)
-            .set(mapOf("uid" to user.uid, "bucket" to bucket, "updatedAt" to now), SetOptions.merge())
+            .set(byHashData, SetOptions.merge())
             .addOnFailureListener { e -> Log.w(TAG, "ensureHashMappings/byHash failed", e) }
 
         db.collection("hashIndex").document("byUid").collection("items").document(user.uid)
-            .set(mapOf("hash" to hash, "bucket" to bucket, "updatedAt" to now), SetOptions.merge())
+            .set(byUidData, SetOptions.merge())
             .addOnFailureListener { e -> Log.w(TAG, "ensureHashMappings/byUid failed", e) }
     }
 
@@ -64,9 +73,7 @@ class ProximityStore(
      * Write a stable mapping from the 32-bit BLE userKey (first 4 bytes of SHA-256(uid))
      * to the full Firebase uid so the UI can resolve names.
      *
-     * Paths (choose one in your rules; we write both for compatibility):
-     * - Flat:    /userKeyIndex/{userKeyHex} -> { uid, updatedAt }
-     * - Nested:  /userKeyIndex/items/keys/{userKeyHex} -> { uid, updatedAt }
+     * Path: /userKeyIndex/{userKeyHex} -> { uid, updatedAt }
      */
     fun ensureUserKeyMapping(uid: String, attempt: Int = 0) {
         val user = FirebaseAuth.getInstance().currentUser
@@ -92,17 +99,18 @@ class ProximityStore(
         val now = Timestamp.now()
         val key = userKey32Hex(uid)
 
-        // Flat doc variant
+        val data = mapOf(
+            "uid" to uid,
+            "updatedAt" to now
+        )
+
+        // ✅ Flat doc variant (matches rules)
         db.collection("userKeyIndex")
             .document(key)
-            .set(mapOf("uid" to uid, "updatedAt" to now), SetOptions.merge())
+            .set(data, SetOptions.merge())
             .addOnFailureListener { e -> Log.w(TAG, "ensureUserKeyMapping(flat) failed", e) }
 
-        // Nested subcollection variant
-        db.collection("userKeyIndex").document("items").collection("keys")
-            .document(key)
-            .set(mapOf("uid" to uid, "updatedAt" to now), SetOptions.merge())
-            .addOnFailureListener { e -> Log.w(TAG, "ensureUserKeyMapping(nested) failed", e) }
+        // 🔴 Removed nested variant — not allowed by current rules
     }
 
     /**
@@ -110,7 +118,7 @@ class ProximityStore(
      * Stored under a time-bucket doc to keep collections bounded.
      */
     fun recordProximityHash(peerHash: String) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return // skip until signed in
+        val user = FirebaseAuth.getInstance().currentUser ?: return
         val bucket = currentBucket()
         db.collection("proximityEvents").document(bucket.toString()).collection("events")
             .add(mapOf("hash" to peerHash, "ts" to Timestamp.now(), "uid" to user.uid))

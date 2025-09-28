@@ -16,9 +16,7 @@ class FirebaseRepository(
         auth.signInAnonymously().await()
     }
 
-    suspend fun signOut() {
-        auth.signOut()
-    }
+    suspend fun signOut() { auth.signOut() }
 
     suspend fun joinGroups(uid: String, groups: List<String>) {
         val userRef = db.collection("users").document(uid)
@@ -31,44 +29,34 @@ class FirebaseRepository(
 
         groups.forEach { gid ->
             val gref = db.collection("groups").document(gid)
-            val snap = gref.get().await()
-            if (snap.exists()) {
-                val members = (snap.get("members") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                val newMembers = (members + uid).distinct()
-                batch.set(
-                    gref,
-                    mapOf("members" to newMembers),
-                    com.google.firebase.firestore.SetOptions.merge()
-                )
-            } else {
-                batch.set(
-                    gref,
-                    mapOf(
-                        "name" to gid, // fallback: use gid as name
-                        "members" to listOf(uid)
-                    )
-                )
-            }
+            batch.set(
+                gref,
+                mapOf(
+                    "id" to gid,
+                    "members" to FieldValue.arrayUnion(uid),
+                    "points.$uid" to 0L // ✅ ensure entry exists
+                ),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
         }
-
         batch.commit().await()
     }
 
     suspend fun recordProximityAndAwardPoints(ev: ProximityEvent) {
-        val bucket = ProximityStore.currentBucket()
-        val eventRef = db.collection("proximityEvents").document(bucket.toString())
-            .collection("events").document()
+        val me = auth.currentUser?.uid ?: return
+        val events = db.collection("proximityEvents")
+            .document(ev.groupId)
+            .collection("events")
+            .document()
 
-        val urefA = db.collection("users").document(ev.a)
-        val urefB = db.collection("users").document(ev.b)
         val gref = db.collection("groups").document(ev.groupId)
+        val uref = db.collection("users").document(me)
 
         db.runTransaction { trx ->
+            // Record the event
             trx.set(
-                eventRef,
+                events,
                 mapOf(
-                    "hash" to ProximityStore.computeEphemeralHash(ev.a, bucket),
-                    "ts" to com.google.firebase.Timestamp.now(),
                     "a" to ev.a,
                     "b" to ev.b,
                     "startedAt" to ev.startedAt,
@@ -78,22 +66,18 @@ class FirebaseRepository(
                 )
             )
 
-            trx.update(
-                urefA,
-                mapOf("pointsPerGroup.${ev.groupId}" to FieldValue.increment(ev.pointsAwarded.toLong()))
-            )
-            trx.update(
-                urefB,
-                mapOf("pointsPerGroup.${ev.groupId}" to FieldValue.increment(ev.pointsAwarded.toLong()))
-            )
+            // ✅ Only increment MY points (rules enforce this)
             trx.update(
                 gref,
-                mapOf(
-                    "points.${ev.a}" to FieldValue.increment(ev.pointsAwarded.toLong()),
-                    "points.${ev.b}" to FieldValue.increment(ev.pointsAwarded.toLong())
-                )
+                mapOf("points.$me" to FieldValue.increment(ev.pointsAwarded.toLong()))
+            )
+
+            trx.update(
+                uref,
+                mapOf("pointsPerGroup.${ev.groupId}" to FieldValue.increment(ev.pointsAwarded.toLong()))
             )
             null
         }.await()
     }
 }
+

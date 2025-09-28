@@ -1,5 +1,5 @@
+// app/src/main/java/net/socially/service/ProximityService.kt
 package net.socially.service
-
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,15 +11,19 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import net.socially.R
 import net.socially.ble.BleProximityManager
 import net.socially.data.ProximityStore
 
-
 class ProximityService : Service() {
     private val ble by lazy { BleProximityManager(this) }
     private val store by lazy { ProximityStore() }
-
+    private val scope = CoroutineScope(Dispatchers.Default + Job())
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -27,22 +31,39 @@ class ProximityService : Service() {
                 val uid = intent.getStringExtra(EXTRA_UID)
                 val groups = intent.getStringArrayListExtra(EXTRA_GROUPS) ?: arrayListOf()
                 if (uid.isNullOrEmpty()) return START_NOT_STICKY
-                createChannel(); startForeground(NOTIF_ID, buildNotification())
+
+                createChannel()
+                startForeground(NOTIF_ID, buildNotification())
+
                 store.ensureUserKeyMapping(uid)
                 store.ensureHashMappings(uid, groups)
+
+                // ✅ Start BLE
                 ble.start(uid, groups)
+
+                // ✅ Listen for session events → award points
+                ble.sessionEvents.onEach { ev ->
+                    when (ev) {
+                        is BleProximityManager.SessionEvent.Started -> {
+                            ProximityScorer.recordSeen(ev.groupKey, ev.userKey)
+                        }
+                        else -> {} // ignore Ended for now
+                    }
+                }.launchIn(scope)
+
                 Log.d(TAG, "ProximityService started uid=$uid groups=$groups")
             }
             ACTION_STOP -> {
                 ble.stop()
-                stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
                 Log.d(TAG, "ProximityService stopped")
             }
         }
         return START_STICKY
     }
-    override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onBind(intent: Intent?): IBinder? = null
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -51,6 +72,7 @@ class ProximityService : Service() {
             mgr.createNotificationChannel(ch)
         }
     }
+
     private fun buildNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_proximity)
@@ -58,7 +80,6 @@ class ProximityService : Service() {
             .setContentText("Scanning and advertising over Bluetooth")
             .setOngoing(true)
             .build()
-
 
     companion object {
         private const val TAG = "ProximityService"
