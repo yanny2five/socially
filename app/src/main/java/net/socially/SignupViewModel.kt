@@ -60,7 +60,7 @@ class SignupViewModel(
 
     fun reloadGroups() = loadGroups()
 
-    fun signUpAndJoinGroups(onSuccess: () -> Unit) {
+    fun signUpAndJoinGroups(onSuccess: (uid: String, groups: List<String>) -> Unit) {
         val email = _ui.value.email.trim()
         val password = _ui.value.password
         val selected = _ui.value.selectedGroupIds.toList()
@@ -78,51 +78,22 @@ class SignupViewModel(
             try {
                 _ui.value = _ui.value.copy(isLoading = true, error = null)
 
-                // 1) Create account
                 val res = auth.createUserWithEmailAndPassword(email, password).await()
                 val uid = res.user?.uid ?: error("No uid after signup")
                 val displayName = email.substringBefore('@').ifBlank { "User" }
 
-                // 2) Create /users/{uid} (private) with chosen groups
                 val userRef = db.collection("users").document(uid)
                 val userData = mapOf(
                     "uid" to uid,
                     "email" to email,
-                    "username" to displayName,
+                    "displayName" to displayName,
                     "groups" to selected,
-                    "pointsPerGroup" to emptyMap<String, Long>() // server-owned long-term
+                    "pointsPerGroup" to emptyMap<String, Long>()
                 )
                 userRef.set(userData, SetOptions.merge()).await()
 
-                // 3) Create /profiles/{uid} (public read) so leaderboard can resolve names
-                val profileRef = db.collection("profiles").document(uid)
-                val profileData = mapOf(
-                    "displayName" to displayName,
-                    "photoUrl" to ""
-                )
-                profileRef.set(profileData, SetOptions.merge()).await()
-
-                // 4) DEV-ONLY: add to group.members and ensure points[uid] exists
-                // Requires temporary write access in Firestore rules for /groups updates.
-                // Remove before production if you move writes server-side.
-                /*
-                val batch = db.batch()
-                selected.forEach { gid ->
-                    val gref = db.collection("groups").document(gid)
-                    // Add to members
-                    batch.update(gref, "members", FieldValue.arrayUnion(uid))
-                    // Ensure points map has an entry for this uid without clobbering others
-                    batch.set(
-                        gref,
-                        mapOf("points.$uid" to 0L),
-                        SetOptions.merge()
-                    )
-                }
-                batch.commit().await()
-                */
-
                 _ui.value = _ui.value.copy(isLoading = false)
-                onSuccess()
+                onSuccess(uid, selected)
             } catch (e: Exception) {
                 val msg = when (e) {
                     is FirebaseAuthUserCollisionException -> "An account already exists for this email."

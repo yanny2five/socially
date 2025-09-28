@@ -21,62 +21,30 @@ fun PeersScreen() {
     val db = remember { FirebaseFirestore.getInstance() }
     val peers: List<Peer> by PeerDiscovery.peers.collectAsState()
 
-    // caches
-    val userKeyToUid = remember { mutableStateMapOf<String, String?>() } // null = resolving/failed
-    val uidToName    = remember { mutableStateMapOf<String, String?>() }
+    val userKeyToUid = remember { mutableStateMapOf<String, String?>() }
+    val uidToName = remember { mutableStateMapOf<String, String?>() }
 
-    // --- Resolve userKey -> uid (try flat, then nested) ---
+    // Resolve userKey -> uid (flat index only)
     LaunchedEffect(peers.map { it.userKey }.toSet()) {
         val toFetch = peers.map { it.userKey }.toSet() - userKeyToUid.keys
         toFetch.forEach { key ->
-            userKeyToUid[key] = null // resolving
-
-            // 1) flat: /userKeyIndex/{userKey}
+            userKeyToUid[key] = null
             db.collection("userKeyIndex").document(key).get()
                 .addOnSuccessListener { doc ->
-                    val flatUid = doc.getString("uid")
-                    if (flatUid != null) {
-                        userKeyToUid[key] = flatUid
-                    } else {
-                        // 2) nested: /userKeyIndex/items/keys/{userKey}
-                        db.collection("userKeyIndex").document("items")
-                            .collection("keys").document(key).get()
-                            .addOnSuccessListener { nested ->
-                                val nestedUid = nested.getString("uid")
-                                if (nestedUid != null) {
-                                    userKeyToUid[key] = nestedUid
-                                } else {
-                                    Log.w(TAG, "No uid for userKey=$key in flat or nested index")
-                                    userKeyToUid[key] = null
-                                }
-                            }
-                            .addOnFailureListener { e ->
-                                Log.w(TAG, "Nested index read failed for $key", e)
-                                userKeyToUid[key] = null
-                            }
-                    }
+                    userKeyToUid[key] = doc.getString("uid")
                 }
                 .addOnFailureListener { e ->
-                    Log.w(TAG, "Flat index read failed for $key", e)
-                    // try nested on failure too
-                    db.collection("userKeyIndex").document("items")
-                        .collection("keys").document(key).get()
-                        .addOnSuccessListener { nested ->
-                            userKeyToUid[key] = nested.getString("uid")
-                        }
-                        .addOnFailureListener { e2 ->
-                            Log.w(TAG, "Nested index read failed for $key (after flat fail)", e2)
-                            userKeyToUid[key] = null
-                        }
+                    Log.w(TAG, "userKeyIndex read failed for $key", e)
+                    userKeyToUid[key] = null
                 }
         }
     }
 
-    // --- Resolve uid -> displayName/email ---
+    // Resolve uid -> displayName/email
     LaunchedEffect(userKeyToUid.values.toSet()) {
         userKeyToUid.values.forEach { uid ->
             if (!uid.isNullOrBlank() && !uidToName.containsKey(uid)) {
-                uidToName[uid] = null // resolving
+                uidToName[uid] = null
                 db.collection("users").document(uid).get()
                     .addOnSuccessListener { doc ->
                         val friendly = doc.getString("displayName")
@@ -102,9 +70,8 @@ fun PeersScreen() {
                 return@Column
             }
 
-            // Header
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                Text("User",    modifier = Modifier.weight(0.45f), fontWeight = FontWeight.SemiBold)
+                Text("User", modifier = Modifier.weight(0.45f), fontWeight = FontWeight.SemiBold)
                 Text("User ID", modifier = Modifier.weight(0.40f), fontWeight = FontWeight.SemiBold)
                 Text("Visible", modifier = Modifier.weight(0.15f), fontWeight = FontWeight.SemiBold)
             }
@@ -116,9 +83,9 @@ fun PeersScreen() {
                     val name = uid?.let { uidToName[it] }
 
                     val userText = when {
-                        name != null       -> name                   // resolved
-                        uid != null        -> "…"                     // name resolving
-                        else               -> "Unknown"               // no mapping
+                        name != null -> name
+                        uid != null -> "…"
+                        else -> "Unknown"
                     }
                     val uidText = uid?.let(::shortUid) ?: "key:${p.userKey.uppercase()}"
 
@@ -128,7 +95,7 @@ fun PeersScreen() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(userText, modifier = Modifier.weight(0.45f))
-                            Text(uidText,  modifier = Modifier.weight(0.40f))
+                            Text(uidText, modifier = Modifier.weight(0.40f))
                             Text(elapsed(p.lastSeenMs), modifier = Modifier.weight(0.15f))
                         }
                     }
@@ -145,8 +112,8 @@ private fun shortUid(uid: String) =
 private fun elapsed(tsMs: Long): String {
     val secs = ((System.currentTimeMillis() - tsMs) / 1000).coerceAtLeast(0)
     return when {
-        secs < 60    -> "${secs}s"
-        secs < 3600  -> "${secs / 60}m"
-        else         -> "${secs / 3600}h"
+        secs < 60 -> "${secs}s"
+        secs < 3600 -> "${secs / 60}m"
+        else -> "${secs / 3600}h"
     }
 }
