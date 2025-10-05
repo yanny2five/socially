@@ -13,24 +13,39 @@ object ProximityScorer {
 
     fun recordSeen(groupId: String, peerUid: String) {
         val uid = auth.currentUser?.uid ?: return
-
         val groupRef = db.collection("groups").document(groupId)
 
-        // Transaction: update or create group doc with points
         db.runTransaction { tx ->
             val snap = tx.get(groupRef)
-            val points = (snap.get("points") as? Map<*, *>)?.toMutableMap() ?: mutableMapOf()
-            val current = (points[uid] as? Number)?.toLong() ?: 0L
+
+            // ✅ Use strongly typed MutableMap<String, Long>
+            val points: MutableMap<String, Long> =
+                (snap.get("points") as? Map<*, *>)?.mapNotNull { (k, v) ->
+                    val key = k as? String
+                    val value = when (v) {
+                        is Number -> v.toLong()
+                        else -> 0L
+                    }
+                    if (key != null) key to value else null
+                }?.toMap()?.toMutableMap() ?: mutableMapOf()
+
+            // Add 10 points for the current user
+            val current = points[uid] ?: 0L
             points[uid] = current + 10
 
+            // ✅ Update group document
             if (!snap.exists()) {
-                tx.set(groupRef, mapOf(
-                    "name" to "Default Group",
-                    "members" to listOf(uid),
-                    "points" to points
-                ), SetOptions.merge())
+                tx.set(
+                    groupRef,
+                    mapOf(
+                        "name" to "Default Group",
+                        "members" to listOf(uid),
+                        "points" to points
+                    ),
+                    SetOptions.merge()
+                )
             } else {
-                tx.update(groupRef, "points", points)
+                tx.update(groupRef, mapOf("points" to points))
             }
         }.addOnSuccessListener {
             Log.d(TAG, "Updated points in $groupId for $uid")
@@ -38,7 +53,7 @@ object ProximityScorer {
             Log.w(TAG, "Failed to update points in $groupId", e)
         }
 
-        // Log the event under proximityEvents/{groupId}/events
+        // Log proximity event
         val event = mapOf(
             "hash" to peerUid,
             "ts" to Timestamp.now()

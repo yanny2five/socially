@@ -26,12 +26,10 @@ fun SignupScreen(
 ) {
     val TAG = "SignupScreen"
 
-    // form state
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var displayNameText by remember { mutableStateOf("") }
 
-    // groups state
     var groupsLoading by remember { mutableStateOf(true) }
     var groups by remember { mutableStateOf<List<GroupOption>>(emptyList()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -165,7 +163,6 @@ fun SignupScreen(
                                 if (displayNameText.isNotBlank()) displayNameText
                                 else user.displayName ?: email.substringBefore('@')
 
-                            // 1) Update Firebase Auth profile displayName
                             val updates = UserProfileChangeRequest.Builder()
                                 .setDisplayName(displayNameFinal)
                                 .build()
@@ -174,7 +171,7 @@ fun SignupScreen(
                                 val uid = user.uid
                                 val db = FirebaseFirestore.getInstance()
 
-                                // 2) Write /users/{uid}   ✅ (not /profiles)
+                                // Write /users/{uid}
                                 val profile = mapOf(
                                     "displayName" to displayNameFinal,
                                     "email" to user.email,
@@ -184,13 +181,12 @@ fun SignupScreen(
                                     .document(uid)
                                     .set(profile, SetOptions.merge())
 
-                                // 3) Add the user to each selected group (arrayUnion)
+                                // Add user to selected groups (no new group creation)
                                 val groupWrites = selected.map { gid ->
                                     db.collection("groups").document(gid)
                                         .update("members", FieldValue.arrayUnion(uid))
                                 }
 
-                                // 4) Wait for all writes
                                 Tasks.whenAllComplete(listOf(usersWrite) + groupWrites)
                                     .addOnCompleteListener { all ->
                                         loading = false

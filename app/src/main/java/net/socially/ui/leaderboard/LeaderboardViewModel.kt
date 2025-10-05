@@ -51,17 +51,16 @@ class LeaderboardViewModel(
                 }
 
                 val merged = mutableMapOf<String, Long>()
+
                 for (d in snap?.documents.orEmpty()) {
+                    val members = d.get("members") as? List<*> ?: emptyList<Any>()
                     val points = d.get("points") as? Map<*, *> ?: emptyMap<String, Any>()
-                    points.forEach { (k, v) ->
-                        val uid = k as? String ?: return@forEach
-                        val p = when (v) {
-                            is Long -> v
-                            is Int -> v.toLong()
-                            is Double -> v.toLong()
-                            else -> 0L
-                        }
-                        merged[uid] = (merged[uid] ?: 0L) + p
+
+                    // Include all members, even with 0 points
+                    members.forEach { uid ->
+                        val uidStr = uid as? String ?: return@forEach
+                        val p = (points[uidStr] as? Number)?.toLong() ?: 0L
+                        merged[uidStr] = (merged[uidStr] ?: 0L) + p
                     }
                 }
 
