@@ -5,66 +5,91 @@ import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.*
+import kotlinx.coroutines.tasks.await
+import java.util.concurrent.ConcurrentHashMap
 
 object ProximityScorer {
     private const val TAG = "ProximityScorer"
     private val db = FirebaseFirestore.getInstance()
     private val auth = FirebaseAuth.getInstance()
+    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val scoringJobs = ConcurrentHashMap<String, Job>()
+    private val cooldowns = ConcurrentHashMap<String, Long>()
 
-    fun recordSeen(groupId: String, peerUid: String) {
-        val uid = auth.currentUser?.uid ?: return
-        val groupRef = db.collection("groups").document(groupId)
+    private const val CHECK_INTERVAL_MS = 2000L
+    private const val ACTIVE_THRESHOLD_MS = 10000L
+    private const val MAX_LOST_MS = 25000L
+    private const val COOLDOWN_MS = 60000L
 
-        db.runTransaction { tx ->
-            val snap = tx.get(groupRef)
+    fun startScoring(groupKey: String, userKey: String, mappedGroupId: String) {
+        val key = "$groupKey:$userKey"
+        if (scoringJobs.containsKey(key)) return
 
-            // ✅ Use strongly typed MutableMap<String, Long>
-            val points: MutableMap<String, Long> =
-                (snap.get("points") as? Map<*, *>)?.mapNotNull { (k, v) ->
-                    val key = k as? String
-                    val value = when (v) {
-                        is Number -> v.toLong()
-                        else -> 0L
+        Log.d(TAG, "🟢 Start scoring for $mappedGroupId:$userKey")
+        scoringJobs[key] = scope.launch {
+            var activeDuration = 0L
+            var lastSeenOk = System.currentTimeMillis()
+
+            while (isActive) {
+                delay(CHECK_INTERVAL_MS)
+                val nearby = BleSessionRegistry.isPeerStillNearby(groupKey, userKey)
+                val now = System.currentTimeMillis()
+
+                if (nearby) {
+                    activeDuration += CHECK_INTERVAL_MS
+                    lastSeenOk = now
+                    Log.d(TAG, "⏱️ Check $groupKey:$userKey nearby=true active=${activeDuration}ms")
+
+                    if (activeDuration >= ACTIVE_THRESHOLD_MS) {
+                        val cooldownUntil = cooldowns[key] ?: 0L
+                        if (now >= cooldownUntil) {
+                            awardPoints(mappedGroupId, userKey)
+                            cooldowns[key] = now + COOLDOWN_MS
+                        }
+                        activeDuration = 0L
                     }
-                    if (key != null) key to value else null
-                }?.toMap()?.toMutableMap() ?: mutableMapOf()
-
-            // Add 10 points for the current user
-            val current = points[uid] ?: 0L
-            points[uid] = current + 10
-
-            // ✅ Update group document
-            if (!snap.exists()) {
-                tx.set(
-                    groupRef,
-                    mapOf(
-                        "name" to "Default Group",
-                        "members" to listOf(uid),
-                        "points" to points
-                    ),
-                    SetOptions.merge()
-                )
-            } else {
-                tx.update(groupRef, mapOf("points" to points))
+                } else if (now - lastSeenOk > MAX_LOST_MS) {
+                    Log.d(TAG, "❄️ Lost contact >${MAX_LOST_MS}ms, resetting $mappedGroupId:$userKey")
+                    activeDuration = 0L
+                }
             }
-        }.addOnSuccessListener {
-            Log.d(TAG, "Updated points in $groupId for $uid")
-        }.addOnFailureListener { e ->
-            Log.w(TAG, "Failed to update points in $groupId", e)
         }
+    }
 
-        // Log proximity event
-        val event = mapOf(
-            "hash" to peerUid,
-            "ts" to Timestamp.now()
-        )
-        db.collection("proximityEvents").document(groupId)
-            .collection("events").add(event)
-            .addOnSuccessListener {
-                Log.d(TAG, "Logged proximity event in $groupId")
-            }
-            .addOnFailureListener { e ->
-                Log.w(TAG, "Failed to log proximity event", e)
-            }
+    private suspend fun awardPoints(groupId: String, peerUid: String) {
+        val myUid = auth.currentUser?.uid ?: return
+        try {
+            val groupRef = db.collection("groups").document(groupId)
+            db.runTransaction { tx ->
+                val snap = tx.get(groupRef)
+                val points = (snap.get("points") as? Map<String, Long>)?.toMutableMap() ?: mutableMapOf()
+                points[myUid] = (points[myUid] ?: 0) + 10
+                points[peerUid] = (points[peerUid] ?: 0) + 10
+                tx.set(groupRef, mapOf("points" to points), SetOptions.merge())
+            }.await()
+
+            db.collection("proximityEvents").document(groupId)
+                .collection("events").add(
+                    mapOf("hash" to "$groupId:$peerUid", "ts" to Timestamp.now())
+                )
+
+            Log.d(TAG, "⭐ Awarded +10 points each in group=$groupId for $myUid and $peerUid")
+        } catch (e: Exception) {
+            Log.w(TAG, "❌ Failed to award points for $groupId/$peerUid", e)
+        }
+    }
+
+    fun stopScoring(groupKey: String, userKey: String) {
+        val key = "$groupKey:$userKey"
+        scoringJobs.remove(key)?.cancel()
+        cooldowns.remove(key)
+        Log.d(TAG, "🔴 Stopped scoring for $key")
+    }
+
+    fun stopAll() {
+        scoringJobs.values.forEach { it.cancel() }
+        scoringJobs.clear()
+        cooldowns.clear()
     }
 }

@@ -1,4 +1,3 @@
-// app/src/main/java/net/socially/ui/PeersScreen.kt
 package net.socially.ui
 
 import android.util.Log
@@ -24,7 +23,7 @@ fun PeersScreen() {
     val userKeyToUid = remember { mutableStateMapOf<String, String?>() }
     val uidToName = remember { mutableStateMapOf<String, String?>() }
 
-    // Resolve userKey -> uid (flat index only)
+    // Resolve userKey -> uid
     LaunchedEffect(peers.map { it.userKey }.toSet()) {
         val toFetch = peers.map { it.userKey }.toSet() - userKeyToUid.keys
         toFetch.forEach { key ->
@@ -61,42 +60,41 @@ fun PeersScreen() {
     }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Nearby Peers") }) }) { padding ->
-        Column(Modifier.padding(padding).padding(16.dp)) {
-            Text("Currently discovered (BLE)", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(12.dp))
-
+        Column(
+            Modifier
+                .padding(padding)
+                .padding(16.dp)
+        ) {
             if (peers.isEmpty()) {
-                Text("No peers yet — make sure Bluetooth is on and the service is running.")
+                Text(
+                    "No peers nearby right now.\nTurn on Bluetooth and make sure others are using the app.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
                 return@Column
             }
 
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                Text("User", modifier = Modifier.weight(0.45f), fontWeight = FontWeight.SemiBold)
-                Text("User ID", modifier = Modifier.weight(0.40f), fontWeight = FontWeight.SemiBold)
-                Text("Visible", modifier = Modifier.weight(0.15f), fontWeight = FontWeight.SemiBold)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("User", modifier = Modifier.weight(0.5f), fontWeight = FontWeight.SemiBold)
+                Text("UID", modifier = Modifier.weight(0.5f), fontWeight = FontWeight.SemiBold)
             }
             Divider()
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(peers, key = { it.groupKey + ":" + it.userKey }) { p ->
                     val uid = userKeyToUid[p.userKey]
-                    val name = uid?.let { uidToName[it] }
-
-                    val userText = when {
-                        name != null -> name
-                        uid != null -> "…"
-                        else -> "Unknown"
-                    }
-                    val uidText = uid?.let(::shortUid) ?: "key:${p.userKey.uppercase()}"
-
+                    val name = uid?.let { uidToName[it] } ?: "Unknown"
                     ElevatedCard(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(userText, modifier = Modifier.weight(0.45f))
-                            Text(uidText, modifier = Modifier.weight(0.40f))
-                            Text(elapsed(p.lastSeenMs), modifier = Modifier.weight(0.15f))
+                        Column(Modifier.padding(12.dp)) {
+                            Text(name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                uid?.let(::shortUid) ?: "key:${p.userKey.uppercase()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -107,13 +105,3 @@ fun PeersScreen() {
 
 private fun shortUid(uid: String) =
     if (uid.length > 10) uid.take(6) + "…" + uid.takeLast(4) else uid
-
-@Composable
-private fun elapsed(tsMs: Long): String {
-    val secs = ((System.currentTimeMillis() - tsMs) / 1000).coerceAtLeast(0)
-    return when {
-        secs < 60 -> "${secs}s"
-        secs < 3600 -> "${secs / 60}m"
-        else -> "${secs / 3600}h"
-    }
-}

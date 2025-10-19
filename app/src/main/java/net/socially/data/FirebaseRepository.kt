@@ -42,19 +42,25 @@ class FirebaseRepository(
         batch.commit().await()
     }
 
+    // --- MODIFIED FUNCTION START ---
     suspend fun recordProximityAndAwardPoints(ev: ProximityEvent) {
-        val me = auth.currentUser?.uid ?: return
-        val events = db.collection("proximityEvents")
-            .document(ev.groupId)
-            .collection("events")
-            .document()
+        // Ensure both UIDs in the event are valid
+        if (ev.a.isBlank() || ev.b.isBlank()) return
 
         val gref = db.collection("groups").document(ev.groupId)
-        val uref = db.collection("users").document(me)
+        val events = gref.collection("proximityEvents").document()
 
-        db.runTransaction { trx ->
-            // Record the event
-            trx.set(
+        // Get references to both user documents
+        val userRefA = db.collection("users").document(ev.a)
+        val userRefB = db.collection("users").document(ev.b)
+
+        val points = ev.pointsAwarded.toLong()
+        val increment = FieldValue.increment(points)
+
+        // Use a batched write to ensure all updates succeed or fail together.
+        db.runBatch { batch ->
+            // 1. Record the raw proximity event for history
+            batch.set(
                 events,
                 mapOf(
                     "a" to ev.a,
@@ -62,22 +68,20 @@ class FirebaseRepository(
                     "startedAt" to ev.startedAt,
                     "endedAt" to ev.endedAt,
                     "seconds" to ev.seconds,
-                    "points" to ev.pointsAwarded
+                    "points" to points
                 )
             )
 
-            // ✅ Only increment MY points (rules enforce this)
-            trx.update(
-                gref,
-                mapOf("points.$me" to FieldValue.increment(ev.pointsAwarded.toLong()))
-            )
+            // 2. Increment points for BOTH users in the group's leaderboard
+            batch.update(gref, "points.${ev.a}", increment)
+            batch.update(gref, "points.${ev.b}", increment)
 
-            trx.update(
-                uref,
-                mapOf("pointsPerGroup.${ev.groupId}" to FieldValue.increment(ev.pointsAwarded.toLong()))
-            )
-            null
+
+            // 3. Increment points for BOTH users in their individual user documents
+            batch.update(userRefA, "pointsPerGroup.${ev.groupId}", increment)
+            batch.update(userRefB, "pointsPerGroup.${ev.groupId}", increment)
+
         }.await()
     }
+    // --- MODIFIED FUNCTION END ---
 }
-
