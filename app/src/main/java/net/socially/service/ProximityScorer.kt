@@ -14,8 +14,10 @@ object ProximityScorer {
     private val db = FirebaseFirestore.getInstance()
     private val auth = FirebaseAuth.getInstance()
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
     private val scoringJobs = ConcurrentHashMap<String, Job>()
     private val cooldowns = ConcurrentHashMap<String, Long>()
+    private val uidCache = ConcurrentHashMap<String, String>()
 
     private const val CHECK_INTERVAL_MS = 2000L
     private const val ACTIVE_THRESHOLD_MS = 10000L
@@ -57,15 +59,40 @@ object ProximityScorer {
         }
     }
 
-    private suspend fun awardPoints(groupId: String, peerUid: String) {
+    /** Resolve a BLE hash key to the real Firebase UID using userKeyIndex */
+    private suspend fun resolveUidFromHash(hashKey: String): String? {
+        uidCache[hashKey]?.let { return it } // Use cached value if available
+        return try {
+            val doc = db.collection("userKeyIndex").document(hashKey).get().await()
+            val uid = doc.getString("uid")
+            if (uid != null) {
+                uidCache[hashKey] = uid
+                uid
+            } else {
+                Log.w(TAG, "⚠️ No UID found for hashKey=$hashKey")
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "❌ Failed to resolve UID for $hashKey", e)
+            null
+        }
+    }
+
+    /** Award +10 points to both me and the peer, after resolving hash→uid */
+    private suspend fun awardPoints(groupId: String, peerKey: String) {
         val myUid = auth.currentUser?.uid ?: return
+        val peerUid = resolveUidFromHash(peerKey) ?: run {
+            Log.w(TAG, "⚠️ Could not resolve peer UID for $peerKey — skipping points")
+            return
+        }
+
         try {
             val groupRef = db.collection("groups").document(groupId)
             db.runTransaction { tx ->
                 val snap = tx.get(groupRef)
                 val points = (snap.get("points") as? Map<String, Long>)?.toMutableMap() ?: mutableMapOf()
-                points[myUid] = (points[myUid] ?: 0) + 10
-                points[peerUid] = (points[peerUid] ?: 0) + 10
+                points[myUid] = (points[myUid] ?: 0) + 5
+                points[peerUid] = (points[peerUid] ?: 0) + 5
                 tx.set(groupRef, mapOf("points" to points), SetOptions.merge())
             }.await()
 
@@ -91,5 +118,6 @@ object ProximityScorer {
         scoringJobs.values.forEach { it.cancel() }
         scoringJobs.clear()
         cooldowns.clear()
+        uidCache.clear()
     }
 }

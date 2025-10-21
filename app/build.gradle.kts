@@ -60,7 +60,6 @@ kotlin {
         )
     }
 }
-
 dependencies {
     // ---- Compose BOM (stable known-good) ----
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
@@ -69,6 +68,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // ✅ Add this for icons like ContentCopy, ExitToApp, etc.
+    implementation("androidx.compose.material:material-icons-extended")
 
     // Core / AppCompat / Material
     implementation(libs.androidx.core.ktx)
@@ -81,7 +83,7 @@ dependencies {
     // Lifecycle
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.5")
 
-    // ---- Firebase BoM (required if you omit versions) ----
+    // ---- Firebase BoM ----
     implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
     implementation("com.google.firebase:firebase-auth-ktx")
     implementation("com.google.firebase:firebase-firestore-ktx")

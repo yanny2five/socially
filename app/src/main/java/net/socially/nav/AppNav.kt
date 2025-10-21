@@ -24,6 +24,7 @@ fun AppNav(
     val auth = FirebaseAuth.getInstance()
     val db = FirebaseFirestore.getInstance()
 
+    // ✅ Original startup function
     fun startProximityFor(uid: String) {
         db.collection("groups")
             .whereArrayContains("members", uid)
@@ -31,23 +32,33 @@ fun AppNav(
             .addOnSuccessListener { snap ->
                 val groupIds = snap.documents.map { it.id }
                 if (groupIds.isNotEmpty()) onStartProximity(uid, groupIds)
-                // Navigate regardless; screens now show pickers & handle empty gracefully
+                // Navigate regardless
                 navController.navigate(NavRoutes.Home) {
                     popUpTo(NavRoutes.Login) { inclusive = true }
                 }
             }
             .addOnFailureListener {
-                // Navigate anyway; user can still use UI. You can show a toast if desired.
                 navController.navigate(NavRoutes.Home) {
                     popUpTo(NavRoutes.Login) { inclusive = true }
                 }
             }
     }
 
+    // ✅ 🔄 Real-time watcher for live group membership
+    fun watchGroupsFor(uid: String) {
+        db.collection("groups")
+            .whereArrayContains("members", uid)
+            .addSnapshotListener { snap, _ ->
+                val currentGroups = snap?.documents?.map { it.id } ?: emptyList()
+                onStartProximity(uid, currentGroups)
+            }
+    }
+
+    // ✅ When app launches
     LaunchedEffect(Unit) {
         auth.currentUser?.uid?.let { uid ->
-            // ✅ Use membership from Firestore, not a fabricated per-user group
             startProximityFor(uid)
+            watchGroupsFor(uid) // 👈 Live sync group membership
         }
     }
 
@@ -55,17 +66,18 @@ fun AppNav(
         composable(NavRoutes.Login) {
             LoginScreen(
                 onLoginSuccess = { uid, _ignored ->
-                    // Re-fetch to ensure we use authoritative membership
                     startProximityFor(uid)
+                    watchGroupsFor(uid) // 👈 also live sync on login
                 },
                 onNavigateToSignup = { navController.navigate(NavRoutes.Signup) }
             )
         }
+
         composable(NavRoutes.Signup) {
             SignupScreen(
                 onSignedUp = { uid, groups ->
-                    // Signup already returns the groups chosen/created → use those
                     onStartProximity(uid, groups)
+                    watchGroupsFor(uid) // 👈 sync immediately
                     navController.navigate(NavRoutes.Home) {
                         popUpTo(NavRoutes.Login) { inclusive = true }
                     }
@@ -73,6 +85,7 @@ fun AppNav(
                 onCancel = { navController.popBackStack() }
             )
         }
+
         composable(NavRoutes.Home) {
             HomeScreen(
                 onOpenLeaderboard = { navController.navigate(NavRoutes.Leaderboard) },
@@ -83,6 +96,7 @@ fun AppNav(
                 }
             )
         }
+
         composable(NavRoutes.Peers) { PeersScreen() }
         composable(NavRoutes.Leaderboard) { LeaderboardScreen() }
     }

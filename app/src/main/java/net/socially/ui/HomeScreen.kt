@@ -1,16 +1,26 @@
 package net.socially.ui
 
-import android.util.Log
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -19,86 +29,203 @@ fun HomeScreen(
     onOpenPeers: () -> Unit,
     onSignOut: () -> Unit
 ) {
-    val TAG = "HomeScreen"
     val auth = remember { FirebaseAuth.getInstance() }
     val db = remember { FirebaseFirestore.getInstance() }
-    val user = auth.currentUser
+    val user = auth.currentUser ?: return
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val coroutineScope = rememberCoroutineScope()
 
-    var displayName by remember { mutableStateOf(user?.displayName ?: "") }
-    var email by remember { mutableStateOf(user?.email ?: "") }
-    var groups by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) } // (id, name)
+    var displayName by remember { mutableStateOf(user.displayName ?: "") }
+    var email by remember { mutableStateOf(user.email ?: "") }
+    var groups by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var invites by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var showJoinDialog by remember { mutableStateOf(false) }
+    var showInviteDialogForGroup by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    // Load profile from /users/{uid} and groups that contain uid
-    LaunchedEffect(user?.uid) {
-        val uid = user?.uid ?: return@LaunchedEffect
-        loading = true; error = null
+    var newGroupName by remember { mutableStateOf("") }
+    var joinCode by remember { mutableStateOf("") }
+    var leavingGroupId by remember { mutableStateOf<String?>(null) }
+    var confirmLeaveId by remember { mutableStateOf<String?>(null) }
 
-        // Profile (Firestore)
-        db.collection("users").document(uid).get()
-            .addOnSuccessListener { doc ->
-                displayName = doc.getString("displayName") ?: displayName
-                email = doc.getString("email") ?: email
-            }
-            .addOnFailureListener { e ->
-                Log.w(TAG, "Load /users/$uid failed", e)
-            }
-
-        // Groups
-        db.collection("groups").whereArrayContains("members", uid).get()
-            .addOnSuccessListener { snap ->
-                groups = snap.documents.map { d ->
-                    d.id to (d.getString("name") ?: d.id)
-                }.sortedBy { it.second.lowercase() }
+    // 🔹 Load user’s groups and invites
+    LaunchedEffect(user.uid) {
+        db.collection("groups")
+            .whereArrayContains("members", user.uid)
+            .addSnapshotListener { snap, e ->
+                if (e != null) {
+                    error = e.localizedMessage ?: "Failed to load groups"
+                    return@addSnapshotListener
+                }
+                groups = snap?.documents?.map { it.id to (it.getString("name") ?: it.id) } ?: emptyList()
                 loading = false
             }
-            .addOnFailureListener { e ->
-                loading = false
-                error = e.localizedMessage ?: "Failed to load groups"
+
+        db.collection("invites")
+            .whereEqualTo("toUid", user.uid)
+            .whereEqualTo("status", "pending")
+            .addSnapshotListener { snap, _ ->
+                invites = snap?.documents?.map { it.data ?: emptyMap() } ?: emptyList()
             }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text("Home") })
-        }
-    ) { padding ->
-        Column(Modifier.padding(padding).padding(16.dp)) {
+    // 🔹 Create group
+    fun createGroup() {
+        val name = newGroupName.trim()
+        if (name.isEmpty()) return
+        val doc = db.collection("groups").document()
+        val data = mapOf(
+            "name" to name,
+            "members" to listOf(user.uid),
+            "points" to mapOf(user.uid to 0L),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        doc.set(data)
+            .addOnSuccessListener {
+                Toast.makeText(context, "Group created! ID: ${doc.id}", Toast.LENGTH_LONG).show()
+                showCreateDialog = false
+                newGroupName = ""
+            }
+            .addOnFailureListener { e ->
+                error = e.localizedMessage ?: "Failed to create group"
+            }
+    }
 
-            // Profile card
+    // 🔹 Join group
+    fun joinGroup() {
+        val gid = joinCode.trim()
+        if (gid.isEmpty()) {
+            Toast.makeText(context, "Please enter a group ID.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ref = db.collection("groups").document(gid)
+        ref.get().addOnSuccessListener { doc ->
+            if (!doc.exists()) {
+                Toast.makeText(context, "Group not found.", Toast.LENGTH_SHORT).show()
+                return@addOnSuccessListener
+            }
+            val members = (doc.get("members") as? List<String>)?.toMutableList() ?: mutableListOf()
+            if (members.contains(user.uid)) {
+                Toast.makeText(context, "You’re already in this group!", Toast.LENGTH_SHORT).show()
+                return@addOnSuccessListener
+            }
+            ref.update("members", FieldValue.arrayUnion(user.uid))
+                .addOnSuccessListener {
+                    Toast.makeText(context, "Joined group!", Toast.LENGTH_SHORT).show()
+                    showJoinDialog = false
+                    joinCode = ""
+                }
+        }
+    }
+
+    // 🔹 Leave group
+    fun leaveGroup(gid: String) {
+        leavingGroupId = gid
+        db.collection("groups").document(gid)
+            .update("members", FieldValue.arrayRemove(user.uid))
+            .addOnSuccessListener {
+                Toast.makeText(context, "Left group", Toast.LENGTH_SHORT).show()
+                leavingGroupId = null
+            }
+            .addOnFailureListener { e ->
+                Toast.makeText(context, "Failed: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                leavingGroupId = null
+            }
+    }
+
+    // 🔹 Accept invite
+    suspend fun acceptInvite(invite: Map<String, Any>) {
+        val gid = invite["groupId"] as? String ?: return
+        db.collection("groups").document(gid)
+            .update("members", FieldValue.arrayUnion(user.uid))
+            .await()
+        db.collection("invites")
+            .whereEqualTo("groupId", gid)
+            .whereEqualTo("toUid", user.uid)
+            .get().await()
+            .documents.forEach { it.reference.update("status", "accepted") }
+    }
+
+    // 🔹 Decline invite
+    suspend fun declineInvite(invite: Map<String, Any>) {
+        val gid = invite["groupId"] as? String ?: return
+        db.collection("invites")
+            .whereEqualTo("groupId", gid)
+            .whereEqualTo("toUid", user.uid)
+            .get().await()
+            .documents.forEach { it.reference.update("status", "declined") }
+    }
+
+    Scaffold(topBar = { TopAppBar(title = { Text("Home") }) }) { padding ->
+        Column(Modifier.padding(padding).padding(16.dp)) {
             ElevatedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(text = if (displayName.isNotBlank()) displayName else "(no display name)",
-                        style = MaterialTheme.typography.titleLarge)
-                    if (email.isNotBlank()) {
-                        Text(text = email, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Text(
-                        text = "UID: ${user?.uid ?: "-"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Column(Modifier.padding(16.dp)) {
+                    Text(displayName.ifBlank { "(no display name)" }, style = MaterialTheme.typography.titleLarge)
+                    if (email.isNotBlank()) Text(email, style = MaterialTheme.typography.bodyMedium)
+                    Text("UID: ${user.uid}", style = MaterialTheme.typography.bodySmall)
                 }
             }
 
             Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Your groups", style = MaterialTheme.typography.titleMedium)
+                Row {
+                    TextButton(onClick = { showJoinDialog = true }) { Text("Join") }
+                    TextButton(onClick = { showCreateDialog = true }) { Text("New") }
+                }
+            }
 
-            // Groups section
-            Text("Your groups", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             when {
                 loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 error != null -> Text(error!!, color = MaterialTheme.colorScheme.error)
                 groups.isEmpty() -> Text("You’re not in any groups yet.")
-                else -> {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(groups, key = { it.first }) { (id, name) ->
-                            ElevatedCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(name, style = MaterialTheme.typography.bodyLarge)
-                                    Text(id, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(groups, key = { it.first }) { (id, name) ->
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(name, style = MaterialTheme.typography.bodyLarge)
+                                Text("Group ID: $id", style = MaterialTheme.typography.bodySmall)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(id))
+                                            Toast.makeText(context, "Copied group ID", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Copy ID")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showInviteDialogForGroup = id to name },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.PersonAdd, null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Invite")
+                                    }
+                                    Button(
+                                        onClick = { confirmLeaveId = id },
+                                        enabled = leavingGroupId != id,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.ExitToApp, null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Leave")
+                                    }
                                 }
                             }
                         }
@@ -107,17 +234,38 @@ fun HomeScreen(
             }
 
             Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = onOpenPeers, modifier = Modifier.weight(1f)) { Text("Current Peers") }
+                Button(onClick = onOpenLeaderboard, modifier = Modifier.weight(1f)) { Text("Leaderboard") }
+            }
 
-            // Navigation actions
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Button(onClick = onOpenPeers, modifier = Modifier.weight(1f)) {
-                    Text("Current Peers")
-                }
-                Button(onClick = onOpenLeaderboard, modifier = Modifier.weight(1f)) {
-                    Text("Leaderboard")
+            Spacer(Modifier.height(16.dp))
+
+            // 🔹 Incoming Invites Section
+            if (invites.isNotEmpty()) {
+                Text("Incoming Invites", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(invites) { invite ->
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("${invite["fromName"] ?: "Unknown"} invited you to ${invite["groupName"]}")
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        coroutineScope.launch {
+                                            acceptInvite(invite)
+                                        }
+                                    }) { Text("Accept") }
+                                    OutlinedButton(onClick = {
+                                        coroutineScope.launch {
+                                            declineInvite(invite)
+                                        }
+                                    }) { Text("Decline") }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -127,5 +275,60 @@ fun HomeScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) { Text("Sign out") }
         }
+    }
+
+    // 🔹 Dialogs
+    if (showCreateDialog) AlertDialog(
+        onDismissRequest = { showCreateDialog = false },
+        title = { Text("Create New Group") },
+        text = {
+            OutlinedTextField(
+                value = newGroupName,
+                onValueChange = { newGroupName = it },
+                label = { Text("Group name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = { TextButton(onClick = { createGroup() }) { Text("Create") } },
+        dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") } }
+    )
+
+    if (showJoinDialog) AlertDialog(
+        onDismissRequest = { showJoinDialog = false },
+        title = { Text("Join Group") },
+        text = {
+            OutlinedTextField(
+                value = joinCode,
+                onValueChange = { joinCode = it },
+                label = { Text("Enter group ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = { TextButton(onClick = { joinGroup() }) { Text("Join") } },
+        dismissButton = { TextButton(onClick = { showJoinDialog = false }) { Text("Cancel") } }
+    )
+
+    if (confirmLeaveId != null) AlertDialog(
+        onDismissRequest = { confirmLeaveId = null },
+        title = { Text("Leave Group?") },
+        text = { Text("Are you sure you want to leave this group?") },
+        confirmButton = {
+            TextButton(onClick = {
+                leaveGroup(confirmLeaveId!!)
+                confirmLeaveId = null
+            }) { Text("Leave") }
+        },
+        dismissButton = { TextButton(onClick = { confirmLeaveId = null }) { Text("Cancel") } }
+    )
+
+    if (showInviteDialogForGroup != null) {
+        val (gid, gname) = showInviteDialogForGroup!!
+        InviteDialog(
+            groupId = gid,
+            groupName = gname,
+            onDismiss = { showInviteDialogForGroup = null }
+        )
     }
 }

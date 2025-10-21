@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import net.socially.data.PeerDiscovery
 import net.socially.data.Peer
@@ -18,10 +19,29 @@ import net.socially.data.Peer
 fun PeersScreen() {
     val TAG = "PeersScreen"
     val db = remember { FirebaseFirestore.getInstance() }
+    val auth = remember { FirebaseAuth.getInstance() }
+    val user = auth.currentUser ?: return
+
     val peers: List<Peer> by PeerDiscovery.peers.collectAsState()
 
     val userKeyToUid = remember { mutableStateMapOf<String, String?>() }
     val uidToName = remember { mutableStateMapOf<String, String?>() }
+
+    // 🔄 Track user's current groups in real time
+    var currentGroups by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    LaunchedEffect(user.uid) {
+        db.collection("groups")
+            .whereArrayContains("members", user.uid)
+            .addSnapshotListener { snap, e ->
+                if (e != null) {
+                    Log.w(TAG, "Group listener error", e)
+                    return@addSnapshotListener
+                }
+                currentGroups = snap?.documents?.map { it.id } ?: emptyList()
+                Log.d(TAG, "Now in groups: $currentGroups")
+            }
+    }
 
     // Resolve userKey -> uid
     LaunchedEffect(peers.map { it.userKey }.toSet()) {
@@ -59,15 +79,23 @@ fun PeersScreen() {
         }
     }
 
+    // 🚫 Filter peers to only those in your active groups
+    val visiblePeers = remember(peers, currentGroups) {
+        peers.filter { p -> currentGroups.contains(p.groupKey) }
+    }
+
     Scaffold(topBar = { TopAppBar(title = { Text("Nearby Peers") }) }) { padding ->
         Column(
             Modifier
                 .padding(padding)
                 .padding(16.dp)
         ) {
-            if (peers.isEmpty()) {
+            if (visiblePeers.isEmpty()) {
                 Text(
-                    "No peers nearby right now.\nTurn on Bluetooth and make sure others are using the app.",
+                    if (currentGroups.isEmpty())
+                        "You’re not in any groups right now."
+                    else
+                        "No peers nearby in your current groups.\nTurn on Bluetooth and make sure others are using the app.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 return@Column
@@ -84,7 +112,7 @@ fun PeersScreen() {
             Divider()
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(peers, key = { it.groupKey + ":" + it.userKey }) { p ->
+                items(visiblePeers, key = { it.groupKey + ":" + it.userKey }) { p ->
                     val uid = userKeyToUid[p.userKey]
                     val name = uid?.let { uidToName[it] } ?: "Unknown"
                     ElevatedCard(Modifier.fillMaxWidth()) {
