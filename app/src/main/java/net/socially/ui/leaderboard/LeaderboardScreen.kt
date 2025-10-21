@@ -47,7 +47,7 @@ suspend fun resolveDisplayName(key: String): String = withContext(Dispatchers.IO
             val userDoc = db.collection("users").document(key).get().await()
             name = userDoc.getString("displayName") ?: key.take(8)
         }
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         name = key.take(8)
     }
 
@@ -100,7 +100,7 @@ class LeaderboardViewModel : ViewModel() {
         viewModelScope.launch {
             loading = true
             val (map, err) = loadAllGroups(db, groups.map { it.first })
-            if (err != null) error = err else error = null
+            error = err
             entries = map
             loading = false
         }
@@ -115,28 +115,26 @@ private suspend fun loadAllGroups(
     groupIds: List<String>
 ): Pair<Map<String, List<LeaderboardEntry>>, String?> = withContext(Dispatchers.IO) {
     val result = mutableMapOf<String, List<LeaderboardEntry>>()
-
     try {
+        val hex8 = Regex("^[0-9a-f]{8}$") // obvious BLE userKey leftovers
+
         for (gid in groupIds) {
             val doc = db.collection("groups").document(gid).get().await()
-            // Filter out BLE hash keys (short hex IDs like f6e6fc88)
-            val pointsMap = (doc.get("points") as? Map<String, Long> ?: emptyMap())
-                .filterKeys { key ->
-                    // Keep only real Firebase UIDs (longer, mixed-case)
-                    key.length > 12 && key.any { it.isUpperCase() }
-                }
+            val pointsMapRaw = (doc.get("points") as? Map<String, Long>) ?: emptyMap()
+
+            // Drop only clear 8-hex keys that are *not* expected UIDs
+            val pointsMap = pointsMapRaw.filterKeys { key -> !hex8.matches(key) }
 
             val entries = mutableListOf<LeaderboardEntry>()
             for ((key, pts) in pointsMap) {
                 val name = resolveDisplayName(key)
                 entries.add(LeaderboardEntry(name, pts))
             }
-
             result[gid] = entries
         }
-        return@withContext Pair(result, null)
+        Pair(result, null)
     } catch (e: Exception) {
-        return@withContext Pair(emptyMap(), e.localizedMessage ?: "Failed to load groups")
+        Pair(emptyMap(), e.localizedMessage ?: "Failed to load groups")
     }
 }
 
@@ -232,9 +230,3 @@ fun LeaderboardScreen(viewModel: LeaderboardViewModel = androidx.lifecycle.viewm
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// 🔹 Short fallback for IDs
-// ---------------------------------------------------------------------------
-private fun shortUid(uid: String) =
-    if (uid.length > 10) uid.take(6) + "…" + uid.takeLast(4) else uid

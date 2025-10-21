@@ -46,7 +46,7 @@ object ProximityScorer {
                     if (activeDuration >= ACTIVE_THRESHOLD_MS) {
                         val cooldownUntil = cooldowns[key] ?: 0L
                         if (now >= cooldownUntil) {
-                            awardPoints(mappedGroupId, userKey)
+                            awardPointsSafely(mappedGroupId, userKey, groupKey)
                             cooldowns[key] = now + COOLDOWN_MS
                         }
                         activeDuration = 0L
@@ -59,9 +59,8 @@ object ProximityScorer {
         }
     }
 
-    /** Resolve a BLE hash key to the real Firebase UID using userKeyIndex */
     private suspend fun resolveUidFromHash(hashKey: String): String? {
-        uidCache[hashKey]?.let { return it } // Use cached value if available
+        uidCache[hashKey]?.let { return it }
         return try {
             val doc = db.collection("userKeyIndex").document(hashKey).get().await()
             val uid = doc.getString("uid")
@@ -78,9 +77,14 @@ object ProximityScorer {
         }
     }
 
-    /** Award +10 points to both me and the peer, after resolving hash→uid */
-    private suspend fun awardPoints(groupId: String, peerKey: String) {
-        val myUid = auth.currentUser?.uid ?: return
+    /** Wait until FirebaseAuth is non-null, then safely award points */
+    private suspend fun awardPointsSafely(groupId: String, peerKey: String, groupKey: String) {
+        // Wait for FirebaseAuth to finish restoring user
+        val myUid = waitForAuthReady() ?: run {
+            Log.w(TAG, "⚠️ Skipping scoring — no authenticated user yet")
+            return
+        }
+
         val peerUid = resolveUidFromHash(peerKey) ?: run {
             Log.w(TAG, "⚠️ Could not resolve peer UID for $peerKey — skipping points")
             return
@@ -91,20 +95,35 @@ object ProximityScorer {
             db.runTransaction { tx ->
                 val snap = tx.get(groupRef)
                 val points = (snap.get("points") as? Map<String, Long>)?.toMutableMap() ?: mutableMapOf()
-                points[myUid] = (points[myUid] ?: 0) + 5
-                points[peerUid] = (points[peerUid] ?: 0) + 5
+                points[myUid] = (points[myUid] ?: 0) + 10
+                points[peerUid] = (points[peerUid] ?: 0) + 10
                 tx.set(groupRef, mapOf("points" to points), SetOptions.merge())
             }.await()
 
-            db.collection("proximityEvents").document(groupId)
-                .collection("events").add(
-                    mapOf("hash" to "$groupId:$peerUid", "ts" to Timestamp.now())
-                )
+            // Must match Firestore rules
+            val eventData = mapOf(
+                "hash" to peerKey,
+                "ts" to Timestamp.now()
+            )
+            db.collection("proximityEvents")
+                .document(groupKey)
+                .collection("events")
+                .add(eventData)
+                .await()
 
             Log.d(TAG, "⭐ Awarded +10 points each in group=$groupId for $myUid and $peerUid")
         } catch (e: Exception) {
             Log.w(TAG, "❌ Failed to award points for $groupId/$peerUid", e)
         }
+    }
+
+    /** Wait up to 3 seconds for FirebaseAuth to restore session */
+    private suspend fun waitForAuthReady(maxWaitMs: Long = 3000L): String? {
+        val start = System.currentTimeMillis()
+        while (auth.currentUser == null && System.currentTimeMillis() - start < maxWaitMs) {
+            delay(100)
+        }
+        return auth.currentUser?.uid
     }
 
     fun stopScoring(groupKey: String, userKey: String) {

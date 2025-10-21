@@ -24,7 +24,6 @@ fun AppNav(
     val auth = FirebaseAuth.getInstance()
     val db = FirebaseFirestore.getInstance()
 
-    // ✅ Original startup function
     fun startProximityFor(uid: String) {
         db.collection("groups")
             .whereArrayContains("members", uid)
@@ -32,7 +31,6 @@ fun AppNav(
             .addOnSuccessListener { snap ->
                 val groupIds = snap.documents.map { it.id }
                 if (groupIds.isNotEmpty()) onStartProximity(uid, groupIds)
-                // Navigate regardless
                 navController.navigate(NavRoutes.Home) {
                     popUpTo(NavRoutes.Login) { inclusive = true }
                 }
@@ -44,21 +42,24 @@ fun AppNav(
             }
     }
 
-    // ✅ 🔄 Real-time watcher for live group membership
+    // ✅ Watch membership; only invoke onStartProximity when set changes
     fun watchGroupsFor(uid: String) {
+        var last: Set<String>? = null
         db.collection("groups")
             .whereArrayContains("members", uid)
             .addSnapshotListener { snap, _ ->
-                val currentGroups = snap?.documents?.map { it.id } ?: emptyList()
-                onStartProximity(uid, currentGroups)
+                val current = (snap?.documents?.map { it.id } ?: emptyList()).toSet()
+                if (last == null || last != current) {
+                    last = current
+                    onStartProximity(uid, current.toList())
+                }
             }
     }
 
-    // ✅ When app launches
     LaunchedEffect(Unit) {
         auth.currentUser?.uid?.let { uid ->
             startProximityFor(uid)
-            watchGroupsFor(uid) // 👈 Live sync group membership
+            watchGroupsFor(uid)
         }
     }
 
@@ -67,7 +68,7 @@ fun AppNav(
             LoginScreen(
                 onLoginSuccess = { uid, _ignored ->
                     startProximityFor(uid)
-                    watchGroupsFor(uid) // 👈 also live sync on login
+                    watchGroupsFor(uid)
                 },
                 onNavigateToSignup = { navController.navigate(NavRoutes.Signup) }
             )
@@ -77,7 +78,7 @@ fun AppNav(
             SignupScreen(
                 onSignedUp = { uid, groups ->
                     onStartProximity(uid, groups)
-                    watchGroupsFor(uid) // 👈 sync immediately
+                    watchGroupsFor(uid)
                     navController.navigate(NavRoutes.Home) {
                         popUpTo(NavRoutes.Login) { inclusive = true }
                     }

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.launchIn
@@ -22,8 +23,7 @@ import java.security.MessageDigest
 class ProximityService : Service() {
     private val ble by lazy { BleProximityManager(this) }
     private val store by lazy { ProximityStore() }
-    private val scope = CoroutineScope(Dispatchers.Default + Job())
-
+    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val groupKeyToGroupId = mutableMapOf<String, String>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -33,35 +33,48 @@ class ProximityService : Service() {
                 val groups = intent.getStringArrayListExtra(EXTRA_GROUPS) ?: arrayListOf()
                 if (uid.isNullOrEmpty()) return START_NOT_STICKY
 
-                groupKeyToGroupId.clear()
-                groups.forEach { gid ->
-                    groupKeyToGroupId[shortHash64Hex(gid)] = gid
-                }
-
-                createChannel()
-                startForeground(NOTIF_ID, buildNotification())
-
-                store.ensureUserKeyMapping(uid)
-                store.ensureHashMappings(uid, groups)
-
-                ble.start(uid, groups)
-
-                ble.sessionEvents.onEach { ev ->
-                    when (ev) {
-                        is BleProximityManager.SessionEvent.Started -> {
-                            val realGroupId = groupKeyToGroupId[ev.groupKey] ?: ev.groupKey
-                            Log.d(TAG, "🔵 BLE session started for groupId=$realGroupId (gKey=${ev.groupKey}), uKey=${ev.userKey}")
-                            ProximityScorer.startScoring(ev.groupKey, ev.userKey, realGroupId)
-                        }
-
-                        is BleProximityManager.SessionEvent.Ended -> {
-                            Log.d(TAG, "⚪ BLE session ended for gKey=${ev.groupKey}, uKey=${ev.userKey}")
-                            ProximityScorer.stopScoring(ev.groupKey, ev.userKey)
-                        }
+                scope.launch {
+                    // ✅ Wait for FirebaseAuth to be ready before doing anything
+                    val auth = FirebaseAuth.getInstance()
+                    val user = waitForAuthReady(auth)
+                    if (user == null) {
+                        Log.w(TAG, "⚠️ ProximityService: No authenticated user yet, delaying startup.")
+                        return@launch
                     }
-                }.launchIn(scope)
 
-                Log.d(TAG, "ProximityService started uid=$uid groups=$groups")
+                    groupKeyToGroupId.clear()
+                    groups.forEach { gid ->
+                        groupKeyToGroupId[shortHash64Hex(gid)] = gid
+                    }
+
+                    createChannel()
+                    startForeground(NOTIF_ID, buildNotification())
+
+                    store.ensureUserKeyMapping(uid)
+                    store.ensureHashMappings(uid, groups)
+
+                    // ✅ Start BLE after auth ready
+                    ble.start(uid, groups)
+                    Log.d(TAG, "✅ BLE started for $uid groups=$groups")
+
+                    // 🔥 Listen for proximity sessions
+                    ble.sessionEvents.onEach { ev ->
+                        when (ev) {
+                            is BleProximityManager.SessionEvent.Started -> {
+                                val realGroupId = groupKeyToGroupId[ev.groupKey] ?: ev.groupKey
+                                Log.d(TAG, "🔵 Session started group=$realGroupId gKey=${ev.groupKey}, uKey=${ev.userKey}")
+                                ProximityScorer.startScoring(ev.groupKey, ev.userKey, realGroupId)
+                            }
+
+                            is BleProximityManager.SessionEvent.Ended -> {
+                                Log.d(TAG, "⚪ Session ended gKey=${ev.groupKey}, uKey=${ev.userKey}")
+                                ProximityScorer.stopScoring(ev.groupKey, ev.userKey)
+                            }
+                        }
+                    }.launchIn(scope)
+
+                    Log.d(TAG, "ProximityService fully started for uid=${user.uid}, groups=$groups")
+                }
             }
 
             ACTION_STOP -> {
@@ -73,6 +86,14 @@ class ProximityService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        try { ble.stop() } catch (_: Throwable) {}
+        ProximityScorer.stopAll()
+        scope.cancel()
+        Log.d(TAG, "ProximityService destroyed")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -96,6 +117,15 @@ class ProximityService : Service() {
     private fun shortHash64Hex(input: String): String {
         val sha = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
         return sha.copyOf(8).joinToString("") { "%02x".format(it) }
+    }
+
+    // ✅ Wait for FirebaseAuth to finish restoring
+    private suspend fun waitForAuthReady(auth: FirebaseAuth, maxWaitMs: Long = 8000L): FirebaseAuth? {
+        val start = System.currentTimeMillis()
+        while (auth.currentUser == null && System.currentTimeMillis() - start < maxWaitMs) {
+            delay(200)
+        }
+        return if (auth.currentUser != null) auth else null
     }
 
     companion object {
