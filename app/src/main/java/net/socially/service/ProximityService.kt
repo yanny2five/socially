@@ -26,6 +26,13 @@ class ProximityService : Service() {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val groupKeyToGroupId = mutableMapOf<String, String>()
 
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        startForeground(NOTIF_ID, buildStartupNotification())
+        Log.d(TAG, "🔔 Foreground notification started immediately")
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
@@ -34,7 +41,6 @@ class ProximityService : Service() {
                 if (uid.isNullOrEmpty()) return START_NOT_STICKY
 
                 scope.launch {
-                    // ✅ Wait for FirebaseAuth to be ready before doing anything
                     val auth = FirebaseAuth.getInstance()
                     val user = waitForAuthReady(auth)
                     if (user == null) {
@@ -43,21 +49,16 @@ class ProximityService : Service() {
                     }
 
                     groupKeyToGroupId.clear()
-                    groups.forEach { gid ->
-                        groupKeyToGroupId[shortHash64Hex(gid)] = gid
-                    }
+                    groups.forEach { gid -> groupKeyToGroupId[shortHash64Hex(gid)] = gid }
 
-                    createChannel()
-                    startForeground(NOTIF_ID, buildNotification())
+                    updateNotification("Scanning and advertising over Bluetooth")
 
                     store.ensureUserKeyMapping(uid)
                     store.ensureHashMappings(uid, groups)
 
-                    // ✅ Start BLE after auth ready
                     ble.start(uid, groups)
                     Log.d(TAG, "✅ BLE started for $uid groups=$groups")
 
-                    // 🔥 Listen for proximity sessions
                     ble.sessionEvents.onEach { ev ->
                         when (ev) {
                             is BleProximityManager.SessionEvent.Started -> {
@@ -65,7 +66,6 @@ class ProximityService : Service() {
                                 Log.d(TAG, "🔵 Session started group=$realGroupId gKey=${ev.groupKey}, uKey=${ev.userKey}")
                                 ProximityScorer.startScoring(ev.groupKey, ev.userKey, realGroupId)
                             }
-
                             is BleProximityManager.SessionEvent.Ended -> {
                                 Log.d(TAG, "⚪ Session ended gKey=${ev.groupKey}, uKey=${ev.userKey}")
                                 ProximityScorer.stopScoring(ev.groupKey, ev.userKey)
@@ -98,6 +98,7 @@ class ProximityService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // 🔔 --- Notifications ---
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -106,20 +107,33 @@ class ProximityService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification =
+    private fun buildStartupNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_proximity)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText("Scanning and advertising over Bluetooth")
+            .setContentTitle("Socially")
+            .setContentText("Starting proximity service…")
             .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
+
+    private fun updateNotification(text: String) {
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_proximity)
+            .setContentTitle("Socially")
+            .setContentText(text)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIF_ID, notification)
+    }
+
 
     private fun shortHash64Hex(input: String): String {
         val sha = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
         return sha.copyOf(8).joinToString("") { "%02x".format(it) }
     }
 
-    // ✅ Wait for FirebaseAuth to finish restoring
     private suspend fun waitForAuthReady(auth: FirebaseAuth, maxWaitMs: Long = 8000L): FirebaseAuth? {
         val start = System.currentTimeMillis()
         while (auth.currentUser == null && System.currentTimeMillis() - start < maxWaitMs) {

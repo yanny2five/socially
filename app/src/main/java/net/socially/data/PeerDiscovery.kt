@@ -10,10 +10,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
-/** BLE-level identity seen on air */
+//only for dev
 data class Peer(
-    val groupKey: String,   // 16 hex (first 8 bytes of SHA-256(groupId))
-    val userKey: String,    // 8 hex (first 4 bytes of SHA-256(uid))
+    val groupKey: String,
+    val userKey: String,
     val lastSeenMs: Long
 )
 
@@ -42,7 +42,7 @@ object PeerDiscovery {
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    /** Called by BLE with composite "groupKeyHex:userKeyHex". */
+
     fun markSeen(composite: String, nowMs: Long = System.currentTimeMillis()) {
         val pruned = _lastSeen.value
             .filterValues { nowMs - it <= TTL_MS }

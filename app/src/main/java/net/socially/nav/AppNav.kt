@@ -42,7 +42,6 @@ fun AppNav(
             }
     }
 
-    // ✅ Watch membership; only invoke onStartProximity when set changes
     fun watchGroupsFor(uid: String) {
         var last: Set<String>? = null
         db.collection("groups")
@@ -76,9 +75,7 @@ fun AppNav(
 
         composable(NavRoutes.Signup) {
             SignupScreen(
-                onSignedUp = { uid, groups ->
-                    onStartProximity(uid, groups)
-                    watchGroupsFor(uid)
+                onSignedUp = {
                     navController.navigate(NavRoutes.Home) {
                         popUpTo(NavRoutes.Login) { inclusive = true }
                     }
@@ -93,12 +90,17 @@ fun AppNav(
                 onOpenPeers = { navController.navigate(NavRoutes.Peers) },
                 onSignOut = {
                     onSignOut(); onStopProximity()
-                    navController.navigate(NavRoutes.Login) { popUpTo(0) { inclusive = true } }
+                    navController.navigate(NavRoutes.Login) {
+                        popUpTo(0) { inclusive = true }
+                    }
                 }
             )
         }
 
-        composable(NavRoutes.Peers) { PeersScreen() }
-        composable(NavRoutes.Leaderboard) { LeaderboardScreen() }
+        composable(NavRoutes.Leaderboard) {
+            LeaderboardScreen(navController = navController)
+        }
+
+
     }
 }

@@ -34,7 +34,7 @@ class FirebaseRepository(
                 mapOf(
                     "id" to gid,
                     "members" to FieldValue.arrayUnion(uid),
-                    "points.$uid" to 0L // ✅ ensure entry exists
+                    "points.$uid" to 0L
                 ),
                 com.google.firebase.firestore.SetOptions.merge()
             )
@@ -42,7 +42,7 @@ class FirebaseRepository(
         batch.commit().await()
     }
 
-    // --- MODIFIED FUNCTION START ---
+
     suspend fun recordProximityAndAwardPoints(ev: ProximityEvent) {
         // Ensure both UIDs in the event are valid
         if (ev.a.isBlank() || ev.b.isBlank()) return
@@ -57,9 +57,8 @@ class FirebaseRepository(
         val points = ev.pointsAwarded.toLong()
         val increment = FieldValue.increment(points)
 
-        // Use a batched write to ensure all updates succeed or fail together.
+
         db.runBatch { batch ->
-            // 1. Record the raw proximity event for history
             batch.set(
                 events,
                 mapOf(
@@ -72,7 +71,7 @@ class FirebaseRepository(
                 )
             )
 
-            // 2. Increment points for BOTH users in the group's leaderboard
+
             batch.update(gref, "points.${ev.a}", increment)
             batch.update(gref, "points.${ev.b}", increment)
 
@@ -83,5 +82,5 @@ class FirebaseRepository(
 
         }.await()
     }
-    // --- MODIFIED FUNCTION END ---
+
 }

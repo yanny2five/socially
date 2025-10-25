@@ -7,30 +7,38 @@ import kotlinx.coroutines.tasks.await
 object InviteManager {
     private val db = FirebaseFirestore.getInstance()
 
-    // Accept invite → add user to group + mark invite as accepted
-    suspend fun acceptInvite(inviteId: String, groupId: String, userUid: String) {
-        val groupRef = db.collection("groups").document(groupId)
-        val inviteRef = db.collection("invites").document(inviteId)
+    suspend fun sendInvite(
+        fromUid: String,
+        fromName: String,
+        toUid: String,
+        groupId: String,
+        groupName: String
+    ) {
+        val invitesRef = db.collection("invites")
 
-        db.runTransaction { tx ->
-            val groupSnap = tx.get(groupRef)
-            if (!groupSnap.exists()) {
-                throw Exception("Group no longer exists")
-            }
-
-            val members = (groupSnap.get("members") as? List<String>)?.toMutableList() ?: mutableListOf()
-            if (!members.contains(userUid)) {
-                tx.update(groupRef, "members", FieldValue.arrayUnion(userUid))
-            }
-
-            tx.update(inviteRef, "status", "accepted")
-        }.await()
-    }
-
-    // Decline invite → just mark declined
-    suspend fun declineInvite(inviteId: String) {
-        db.collection("invites").document(inviteId)
-            .update("status", "declined")
+        val existing = invitesRef
+            .whereEqualTo("fromUid", fromUid)
+            .whereEqualTo("toUid", toUid)
+            .whereEqualTo("groupId", groupId)
+            .whereEqualTo("status", "pending")
+            .get()
             .await()
+
+        if (!existing.isEmpty) {
+            invitesRef.document(existing.documents.first().id).delete().await()
+        }
+
+        // Create a fresh PENDING invite immediately
+        val invite = mapOf(
+            "fromUid" to fromUid,
+            "fromName" to fromName,
+            "toUid" to toUid,
+            "groupId" to groupId,
+            "groupName" to groupName,
+            "status" to "pending",
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+
+        db.collection("invites").add(invite).await()
     }
 }

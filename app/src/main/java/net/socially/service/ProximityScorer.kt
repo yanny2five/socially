@@ -16,22 +16,29 @@ object ProximityScorer {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     private val scoringJobs = ConcurrentHashMap<String, Job>()
-    private val cooldowns = ConcurrentHashMap<String, Long>()
     private val uidCache = ConcurrentHashMap<String, String>()
+    private val runningLocks = ConcurrentHashMap<String, Boolean>() // hard lock per pair
 
     private const val CHECK_INTERVAL_MS = 2000L
-    private const val ACTIVE_THRESHOLD_MS = 10000L
+    private const val AWARD_INTERVAL_MS = 10000L   // every 10 seconds
     private const val MAX_LOST_MS = 25000L
-    private const val COOLDOWN_MS = 60000L
 
     fun startScoring(groupKey: String, userKey: String, mappedGroupId: String) {
         val key = "$groupKey:$userKey"
-        if (scoringJobs.containsKey(key)) return
+
+        // prevent duplicates while cancel is still processing
+        if (runningLocks.containsKey(key)) {
+            Log.d(TAG, "⏳ Already scoring $key, skipping new start")
+            return
+        }
+        runningLocks[key] = true
+        scoringJobs[key]?.cancel()
 
         Log.d(TAG, "🟢 Start scoring for $mappedGroupId:$userKey")
-        scoringJobs[key] = scope.launch {
-            var activeDuration = 0L
-            var lastSeenOk = System.currentTimeMillis()
+
+        val job = scope.launch {
+            var lastAward = System.currentTimeMillis()
+            var lastSeen = System.currentTimeMillis()
 
             while (isActive) {
                 delay(CHECK_INTERVAL_MS)
@@ -39,24 +46,38 @@ object ProximityScorer {
                 val now = System.currentTimeMillis()
 
                 if (nearby) {
-                    activeDuration += CHECK_INTERVAL_MS
-                    lastSeenOk = now
-                    Log.d(TAG, "⏱️ Check $groupKey:$userKey nearby=true active=${activeDuration}ms")
+                    lastSeen = now
 
-                    if (activeDuration >= ACTIVE_THRESHOLD_MS) {
-                        val cooldownUntil = cooldowns[key] ?: 0L
-                        if (now >= cooldownUntil) {
-                            awardPointsSafely(mappedGroupId, userKey, groupKey)
-                            cooldowns[key] = now + COOLDOWN_MS
-                        }
-                        activeDuration = 0L
+                    if (now - lastAward >= AWARD_INTERVAL_MS) {
+                        awardPointsIfOwner(mappedGroupId, userKey, groupKey)
+                        lastAward = now
                     }
-                } else if (now - lastSeenOk > MAX_LOST_MS) {
-                    Log.d(TAG, "❄️ Lost contact >${MAX_LOST_MS}ms, resetting $mappedGroupId:$userKey")
-                    activeDuration = 0L
+                } else if (now - lastSeen > MAX_LOST_MS) {
+                    Log.d(TAG, "❄️ Lost $key for too long, stopping scoring")
+                    break
                 }
             }
+
+            scoringJobs.remove(key)
+            runningLocks.remove(key)
         }
+
+        scoringJobs[key] = job
+    }
+
+    /** Only one side (owner) should award points */
+    private suspend fun awardPointsIfOwner(groupId: String, peerKey: String, groupKey: String) {
+        val myUid = waitForAuthReady() ?: return
+        val peerUid = resolveUidFromHash(peerKey) ?: return
+
+        // Ownership rule: only the lexicographically smaller UID does the awarding
+        if (myUid > peerUid) {
+            Log.d(TAG, "🙅 Not owner for $peerUid (myUid=$myUid), skipping award")
+            return
+        }
+
+        // Proceed to actually award
+        awardPointsSafely(groupId, myUid, peerUid, groupKey)
     }
 
     private suspend fun resolveUidFromHash(hashKey: String): String? {
@@ -77,19 +98,8 @@ object ProximityScorer {
         }
     }
 
-    /** Wait until FirebaseAuth is non-null, then safely award points */
-    private suspend fun awardPointsSafely(groupId: String, peerKey: String, groupKey: String) {
-        // Wait for FirebaseAuth to finish restoring user
-        val myUid = waitForAuthReady() ?: run {
-            Log.w(TAG, "⚠️ Skipping scoring — no authenticated user yet")
-            return
-        }
-
-        val peerUid = resolveUidFromHash(peerKey) ?: run {
-            Log.w(TAG, "⚠️ Could not resolve peer UID for $peerKey — skipping points")
-            return
-        }
-
+    /** Actually apply points */
+    private suspend fun awardPointsSafely(groupId: String, myUid: String, peerUid: String, groupKey: String) {
         try {
             val groupRef = db.collection("groups").document(groupId)
             db.runTransaction { tx ->
@@ -100,24 +110,18 @@ object ProximityScorer {
                 tx.set(groupRef, mapOf("points" to points), SetOptions.merge())
             }.await()
 
-            // Must match Firestore rules
-            val eventData = mapOf(
-                "hash" to peerKey,
-                "ts" to Timestamp.now()
-            )
             db.collection("proximityEvents")
                 .document(groupKey)
                 .collection("events")
-                .add(eventData)
+                .add(mapOf("hash" to peerUid, "ts" to Timestamp.now()))
                 .await()
 
-            Log.d(TAG, "⭐ Awarded +10 points each in group=$groupId for $myUid and $peerUid")
+            Log.d(TAG, "⭐ Awarded +10 points each for group=$groupId ($myUid, $peerUid)")
         } catch (e: Exception) {
             Log.w(TAG, "❌ Failed to award points for $groupId/$peerUid", e)
         }
     }
 
-    /** Wait up to 3 seconds for FirebaseAuth to restore session */
     private suspend fun waitForAuthReady(maxWaitMs: Long = 3000L): String? {
         val start = System.currentTimeMillis()
         while (auth.currentUser == null && System.currentTimeMillis() - start < maxWaitMs) {
@@ -129,14 +133,14 @@ object ProximityScorer {
     fun stopScoring(groupKey: String, userKey: String) {
         val key = "$groupKey:$userKey"
         scoringJobs.remove(key)?.cancel()
-        cooldowns.remove(key)
+        runningLocks.remove(key)
         Log.d(TAG, "🔴 Stopped scoring for $key")
     }
 
     fun stopAll() {
         scoringJobs.values.forEach { it.cancel() }
         scoringJobs.clear()
-        cooldowns.clear()
+        runningLocks.clear()
         uidCache.clear()
     }
 }

@@ -16,14 +16,6 @@ class ProximityStore(
 
     private val handler = Handler(Looper.getMainLooper())
 
-    /**
-     * Publish short-lived mappings used by the app’s proximity features.
-     *
-     * - /hashIndex/byHash/items/{hash} -> { uid, bucket, updatedAt }
-     * - /hashIndex/byUid/items/{uid}   -> { hash, bucket, updatedAt }
-     *
-     * Uses a 5-minute time bucket and 8-byte (16-hex) ephemeral hash.
-     */
     fun ensureHashMappings(uid: String, groups: List<String>, attempt: Int = 0) {
         val user = FirebaseAuth.getInstance().currentUser
         if (user == null) {
@@ -69,12 +61,6 @@ class ProximityStore(
             .addOnFailureListener { e -> Log.w(TAG, "ensureHashMappings/byUid failed", e) }
     }
 
-    /**
-     * Write a stable mapping from the 32-bit BLE userKey (first 4 bytes of SHA-256(uid))
-     * to the full Firebase uid so the UI can resolve names.
-     *
-     * Path: /userKeyIndex/{userKeyHex} -> { uid, updatedAt }
-     */
     fun ensureUserKeyMapping(uid: String, attempt: Int = 0) {
         val user = FirebaseAuth.getInstance().currentUser
         if (user == null) {
@@ -104,19 +90,13 @@ class ProximityStore(
             "updatedAt" to now
         )
 
-        // ✅ Flat doc variant (matches rules)
         db.collection("userKeyIndex")
             .document(key)
             .set(data, SetOptions.merge())
             .addOnFailureListener { e -> Log.w(TAG, "ensureUserKeyMapping(flat) failed", e) }
 
-        // 🔴 Removed nested variant — not allowed by current rules
     }
 
-    /**
-     * Record a single proximity event (peer's ephemeral hash seen now).
-     * Stored under a time-bucket doc to keep collections bounded.
-     */
     fun recordProximityHash(peerHash: String) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         val bucket = currentBucket()

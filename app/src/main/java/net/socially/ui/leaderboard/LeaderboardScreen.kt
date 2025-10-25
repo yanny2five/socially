@@ -1,16 +1,25 @@
 package net.socially.ui.leaderboard
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.navigation.NavHostController
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Dispatchers
@@ -23,54 +32,41 @@ data class LeaderboardEntry(
     val points: Long
 )
 
-// ---------------------------------------------------------------------------
-// 🔹 Global name cache + helper that resolves BLE hash → uid → displayName
-// ---------------------------------------------------------------------------
 private val nameCache = mutableMapOf<String, String>()
 
 suspend fun resolveDisplayName(key: String): String = withContext(Dispatchers.IO) {
     nameCache[key]?.let { return@withContext it }
 
     val db = FirebaseFirestore.getInstance()
-    var name: String? = null
+    var name = key.take(8) // fallback
     try {
-        // 1️⃣ Try userKeyIndex first (hash → uid)
-        val indexDoc = db.collection("userKeyIndex").document(key).get().await()
-        val uid = indexDoc.getString("uid")
-
-        // 2️⃣ If it resolves, use that uid to fetch displayName
-        if (uid != null) {
-            val userDoc = db.collection("users").document(uid).get().await()
-            name = userDoc.getString("displayName") ?: uid.take(8)
-        } else {
-            // 3️⃣ Otherwise treat key as uid directly
-            val userDoc = db.collection("users").document(key).get().await()
+        val userDoc = db.collection("users").document(key).get().await()
+        if (userDoc.exists()) {
             name = userDoc.getString("displayName") ?: key.take(8)
+        } else {
+            // 2️⃣ Try userKeyIndex/{hash} → uid → users/{uid}
+            val indexDoc = db.collection("userKeyIndex").document(key).get().await()
+            val uid = indexDoc.getString("uid")
+            if (uid != null) {
+                val resolved = db.collection("users").document(uid).get().await()
+                name = resolved.getString("displayName") ?: uid.take(8)
+            }
         }
-    } catch (_: Exception) {
-        name = key.take(8)
-    }
-
-    nameCache[key] = name!!
-    return@withContext name!!
+    } catch (_: Exception) { }
+    nameCache[key] = name
+    return@withContext name
 }
 
-// ---------------------------------------------------------------------------
-// 🔹 ViewModel for Leaderboard
-// ---------------------------------------------------------------------------
 class LeaderboardViewModel : ViewModel() {
     private val db = FirebaseFirestore.getInstance()
     private val auth = FirebaseAuth.getInstance()
 
     var groups by mutableStateOf<List<Pair<String, String>>>(emptyList())
         private set
-
     var entries by mutableStateOf<Map<String, List<LeaderboardEntry>>>(emptyMap())
         private set
-
     var loading by mutableStateOf(true)
         private set
-
     var error by mutableStateOf<String?>(null)
         private set
 
@@ -107,22 +103,17 @@ class LeaderboardViewModel : ViewModel() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 🔹 Load leaderboard data for all groups (suspend-friendly)
-// ---------------------------------------------------------------------------
 private suspend fun loadAllGroups(
     db: FirebaseFirestore,
     groupIds: List<String>
 ): Pair<Map<String, List<LeaderboardEntry>>, String?> = withContext(Dispatchers.IO) {
     val result = mutableMapOf<String, List<LeaderboardEntry>>()
     try {
-        val hex8 = Regex("^[0-9a-f]{8}$") // obvious BLE userKey leftovers
+        val hex8 = Regex("^[0-9a-f]{8}$")
 
         for (gid in groupIds) {
             val doc = db.collection("groups").document(gid).get().await()
             val pointsMapRaw = (doc.get("points") as? Map<String, Long>) ?: emptyMap()
-
-            // Drop only clear 8-hex keys that are *not* expected UIDs
             val pointsMap = pointsMapRaw.filterKeys { key -> !hex8.matches(key) }
 
             val entries = mutableListOf<LeaderboardEntry>()
@@ -134,47 +125,69 @@ private suspend fun loadAllGroups(
         }
         Pair(result, null)
     } catch (e: Exception) {
-        Pair(emptyMap(), e.localizedMessage ?: "Failed to load groups")
+        Pair(emptyMap(), e.localizedMessage ?: "Failed to load leaderboard")
     }
 }
 
-// ---------------------------------------------------------------------------
-// 🔹 Composable UI
-// ---------------------------------------------------------------------------
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LeaderboardScreen(viewModel: LeaderboardViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+fun LeaderboardScreen(
+    navController: NavHostController,
+    viewModel: LeaderboardViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+) {
     val groups = viewModel.groups
     val entries = viewModel.entries
     val loading = viewModel.loading
     val error = viewModel.error
     var selectedTab by remember { mutableStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        viewModel.loadGroupsAndEntries()
-    }
+    LaunchedEffect(Unit) { viewModel.loadGroupsAndEntries() }
+
+    val gradient = Brush.verticalGradient(listOf(Color(0xFFF0F4FF), Color(0xFFC3DAFE)))
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Leaderboard") },
+                navigationIcon = {
+                    IconButton(onClick = { navController.popBackStack() }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color(0xFF1E3A8A)
+                        )
+                    }
+                },
+                title = {
+                    Text(
+                        "Leaderboard",
+                        color = Color(0xFF1E3A8A),
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 actions = {
                     IconButton(onClick = { viewModel.refreshLeaderboard() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh leaderboard")
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Refresh",
+                            tint = Color(0xFF1E3A8A)
+                        )
                     }
-                }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
             )
-        }
+        },
+        containerColor = Color.Transparent
     ) { padding ->
-
         Column(
             Modifier
+                .fillMaxSize()
+                .background(gradient)
                 .padding(padding)
                 .padding(16.dp)
         ) {
             if (loading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
             }
 
             error?.let {
@@ -183,7 +196,7 @@ fun LeaderboardScreen(viewModel: LeaderboardViewModel = androidx.lifecycle.viewm
             }
 
             if (groups.isEmpty()) {
-                Text("You’re not in any groups right now.")
+                Text("You’re not in any groups yet 💫", color = Color.Gray)
                 return@Column
             }
 
@@ -192,36 +205,90 @@ fun LeaderboardScreen(viewModel: LeaderboardViewModel = androidx.lifecycle.viewm
 
             ScrollableTabRow(
                 selectedTabIndex = selectedTab,
-                edgePadding = 0.dp
+                edgePadding = 0.dp,
+                containerColor = Color.Transparent,
+                contentColor = Color(0xFF1E3A8A),
+                indicator = { tabPositions ->
+                    TabRowDefaults.Indicator(
+                        Modifier
+                            .tabIndicatorOffset(tabPositions[selectedTab])
+                            .height(3.dp),
+                        color = Color(0xFF2563EB)
+                    )
+                }
             ) {
                 groupTabs.forEachIndexed { index, name ->
                     Tab(
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
-                        text = { Text(name) }
+                        text = { Text(name, color = Color(0xFF1E3A8A)) }
                     )
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(20.dp))
 
             val groupId = groupIds.getOrNull(selectedTab)
             val currentEntries = entries[groupId].orEmpty().sortedByDescending { it.points }
 
-            if (currentEntries.isEmpty()) {
-                Text("No leaderboard data for this group yet.")
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(currentEntries) { e ->
-                        ElevatedCard(Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier
-                                    .padding(16.dp)
-                                    .fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+            Crossfade(targetState = currentEntries, label = "LeaderboardFade") { list ->
+                if (list.isEmpty()) {
+                    Text("No leaderboard data for this group yet.", color = Color.Gray)
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(list) { index, e ->
+                            val rankColor = when (index) {
+                                0 -> Color(0xFFFFD700)
+                                1 -> Color(0xFFC0C0C0)
+                                2 -> Color(0xFFCD7F32)
+                                else -> Color(0xFF1E3A8A)
+                            }
+
+                            ElevatedCard(
+                                Modifier.fillMaxWidth(),
+                                colors = CardDefaults.elevatedCardColors(
+                                    containerColor = Color.White.copy(alpha = 0.92f)
+                                ),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
                             ) {
-                                Text(e.name, style = MaterialTheme.typography.bodyLarge)
-                                Text("${e.points} pts", style = MaterialTheme.typography.bodyMedium)
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "${index + 1}",
+                                            color = rankColor,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleLarge
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                e.name,
+                                                color = Color(0xFF1E3A8A),
+                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.bodyLarge
+                                            )
+                                            Text(
+                                                "Member",
+                                                color = Color.Gray,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        "${e.points} pts",
+                                        color = Color(0xFF2563EB),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

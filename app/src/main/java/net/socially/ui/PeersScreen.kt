@@ -43,7 +43,7 @@ fun PeersScreen() {
             }
     }
 
-    // Resolve userKey -> uid
+
     LaunchedEffect(peers.map { it.userKey }.toSet()) {
         val toFetch = peers.map { it.userKey }.toSet() - userKeyToUid.keys
         toFetch.forEach { key ->
@@ -59,7 +59,7 @@ fun PeersScreen() {
         }
     }
 
-    // Resolve uid -> displayName/email
+
     LaunchedEffect(userKeyToUid.values.toSet()) {
         userKeyToUid.values.forEach { uid ->
             if (!uid.isNullOrBlank() && !uidToName.containsKey(uid)) {
@@ -79,7 +79,7 @@ fun PeersScreen() {
         }
     }
 
-    // ✅ Filter peers by comparing BLE groupKey (8-byte hex of groupId) to hashed current group IDs
+
     val visiblePeers = remember(peers, currentGroupIds) {
         val groupKeySet = currentGroupIds.map(::shortHash64Hex).toSet()
         peers.filter { p -> p.groupKey in groupKeySet }
@@ -135,7 +135,7 @@ fun PeersScreen() {
 private fun shortUid(uid: String) =
     if (uid.length > 10) uid.take(6) + "…" + uid.takeLast(4) else uid
 
-// ✅ Same hashing used elsewhere (8 bytes of SHA-256(groupId))
+
 private fun shortHash64Hex(input: String): String {
     val sha = java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
     return sha.copyOf(8).joinToString("") { "%02x".format(it) }

@@ -225,7 +225,6 @@ class BleProximityManager(
         val gHash = data.copyOfRange(1, 9)
         val uHash = data.copyOfRange(9, 13)
 
-        // 🚫 Ignore self by hash
         val selfUser = selfUserHash4
         if (selfUser != null && selfUser.contentEquals(uHash)) return@span
 
@@ -258,8 +257,8 @@ class BleProximityManager(
             put(composite, Peer(uKey, gKey, ema, now))
         }
 
-        // --- Track sessions ---
-        BleSessionRegistry.markActive(gKey, uKey)  // 🔥 update registry for scorer
+
+        BleSessionRegistry.markActive(gKey, uKey)
 
         var s = sessions[composite]
         if (s == null) {
@@ -294,7 +293,7 @@ class BleProximityManager(
                             )
                         )
                     }
-                    BleSessionRegistry.clearInactive(gKey, uKey)  // 🔥 clear when ended
+                    BleSessionRegistry.clearInactive(gKey, uKey)
                 }
             } else {
                 s.consecutiveNear = 0
@@ -365,7 +364,7 @@ class BleProximityManager(
     }
 }
 
-/* ---------- Tracer ---------- */
+
 interface Tracer {
     fun event(name: String, attrs: Map<String, Any?> = emptyMap())
     fun <T> span(name: String, attrs: Map<String, Any?> = emptyMap(), block: () -> T): T
